@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -227,7 +226,6 @@ type Resolver struct {
 	Ref        string
 	HTTPClient *http.Client
 	GitHubBase string
-	Token      string
 	CLIVersion string
 }
 
@@ -243,37 +241,6 @@ func (r *Resolver) githubBase() string {
 		return strings.TrimRight(r.GitHubBase, "/")
 	}
 	return "https://github.com"
-}
-
-func (r *Resolver) token() string {
-	if r.Token != "" {
-		return r.Token
-	}
-	if t := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); t != "" {
-		return t
-	}
-	return strings.TrimSpace(os.Getenv("GH_TOKEN"))
-}
-
-// shouldSendToken reports whether rawURL targets a GitHub host (or the test
-// GitHubBase override), preventing GITHUB_TOKEN/GH_TOKEN from leaking to
-// arbitrary third-party HTTP URLs.
-func (r *Resolver) shouldSendToken(rawURL string) bool {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	switch host {
-	case "github.com", "raw.githubusercontent.com", "codeload.github.com", "api.github.com":
-		return true
-	}
-	if r.GitHubBase != "" {
-		if bu, err := url.Parse(r.GitHubBase); err == nil && strings.EqualFold(bu.Hostname(), host) {
-			return true
-		}
-	}
-	return false
 }
 
 func (r *Resolver) cliVersion() string {
@@ -367,7 +334,24 @@ func (r *Resolver) loadOneRegistry(ref RegistryRef, forceRefresh bool) (loadedRe
 		return loadedRegistry{Ref: ref, Index: idx, LocalDir: localDir}, nil
 	}
 
-	// Remote registry: fetch registry.yml with ETag caching.
+	// Git URL registry (SSH / HTTPS .git): shallow-clone & cache via user's git auth.
+	if IsGitSource(ref.Source) {
+		dir, err := r.syncGitRegistry(ref.Name, ref.Source, forceRefresh)
+		if err != nil {
+			return loadedRegistry{}, err
+		}
+		data, err := os.ReadFile(filepath.Join(dir, IndexFileName))
+		if err != nil {
+			return loadedRegistry{}, err
+		}
+		idx, err := ParseIndex(data)
+		if err != nil {
+			return loadedRegistry{}, err
+		}
+		return loadedRegistry{Ref: ref, Index: idx, LocalDir: dir}, nil
+	}
+
+	// Public HTTP(S) registry: fetch registry.yml with ETag caching.
 	indexURL, err := r.registryIndexURL(ref.Source)
 	if err != nil {
 		return loadedRegistry{}, err
@@ -456,9 +440,6 @@ func (r *Resolver) fetchCachedIndex(name, rawURL string, forceRefresh bool) ([]b
 	if err != nil {
 		return nil, err
 	}
-	if tok := r.token(); tok != "" && r.shouldSendToken(rawURL) {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	}
 	if !forceRefresh && etagPath != "" {
 		if etag, err := os.ReadFile(etagPath); err == nil && len(bytes.TrimSpace(etag)) > 0 {
 			req.Header.Set("If-None-Match", strings.TrimSpace(string(etag)))
@@ -482,6 +463,9 @@ func (r *Resolver) fetchCachedIndex(name, rawURL string, forceRefresh bool) ([]b
 		return os.ReadFile(cachePath)
 	}
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusNotFound && strings.Contains(rawURL, "githubusercontent.com") {
+			return nil, fmt.Errorf("fetch %s: HTTP 404 (for private repos, use a Git URL such as git@github.com:owner/repo.git)", rawURL)
+		}
 		return nil, fmt.Errorf("fetch %s: HTTP %d", rawURL, resp.StatusCode)
 	}
 	data, err := readAllLimited(resp.Body, maxIndexBytes)
@@ -561,12 +545,17 @@ func (r *Resolver) Resolve(ref string) (*plugin.Plugin, error) {
 		return plugin.LoadDir(p)
 	}
 
-	// 2. Direct archive URL.
+	// 2. Git URL (SSH or HTTPS .git, with optional //subdir and @ref).
+	if IsGitSource(ref) {
+		return r.fetchGitPlugin(ref)
+	}
+
+	// 3. Direct archive URL.
 	if strings.HasPrefix(ref, "https://") || strings.HasPrefix(ref, "http://") {
 		return r.fetchArchivePlugin(ref, ref, "", "")
 	}
 
-	// 3. Monorepo subpath (owner/repo//subdir[@ref]) is always a direct repo source.
+	// 4. Monorepo subpath (owner/repo//subdir[@ref]) is always a direct repo source.
 	if strings.Contains(ref, "//") {
 		return r.resolveSource(ref, "")
 	}
@@ -687,6 +676,9 @@ func (r *Resolver) resolveFromRegistry(lr loadedRegistry, entryID, pinnedVer str
 }
 
 func (r *Resolver) resolveSource(src, wantSHA256 string) (*plugin.Plugin, error) {
+	if IsGitSource(src) {
+		return r.fetchGitPlugin(src)
+	}
 	if strings.HasPrefix(src, "https://") || strings.HasPrefix(src, "http://") {
 		return r.fetchArchivePlugin(src, src, "", wantSHA256)
 	}
@@ -731,9 +723,6 @@ func (r *Resolver) fetchArchivePlugin(display, archiveURL, subdir, wantSHA256 st
 		cleanup()
 		return nil, err
 	}
-	if tok := r.token(); tok != "" && r.shouldSendToken(archiveURL) {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	}
 	resp, err := r.client().Do(req)
 	if err != nil {
 		cleanup()
@@ -742,6 +731,9 @@ func (r *Resolver) fetchArchivePlugin(display, archiveURL, subdir, wantSHA256 st
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		cleanup()
+		if resp.StatusCode == http.StatusNotFound && strings.HasPrefix(archiveURL, r.githubBase()+"/") {
+			return nil, fmt.Errorf("download %s: HTTP 404 (for private repos, use a Git URL such as git@github.com:owner/repo.git)", display)
+		}
 		return nil, fmt.Errorf("download %s: HTTP %d", display, resp.StatusCode)
 	}
 	body, err := readAllLimited(resp.Body, maxArchiveBytes)

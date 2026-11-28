@@ -214,7 +214,7 @@ func executeBlueprintInit(res *registry.Resolver, dir, recipeRef string, explici
 				continue
 			}
 			ref, asName := rawRef, ""
-			if slot == plugin.SlotService && !strings.Contains(rawRef, "://") {
+			if slot == plugin.SlotService && !strings.Contains(rawRef, "://") && !registry.IsGitSource(rawRef) {
 				if before, after, ok := strings.Cut(rawRef, ":"); ok && after != "" {
 					ref, asName = before, after
 				}

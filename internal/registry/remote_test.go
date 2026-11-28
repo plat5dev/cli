@@ -49,15 +49,17 @@ func makeTarGz(t *testing.T, files map[string]string) ([]byte, string) {
 	return buf.Bytes(), hex.EncodeToString(sum[:])
 }
 
-func TestRemoteRegistryETagTokenSubdirAndOfflineFallback(t *testing.T) {
+func TestRemoteRegistryETagSubdirAndOfflineFallback(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("GITHUB_TOKEN", "ghp_should_never_be_sent")
+	t.Setenv("GH_TOKEN", "ghp_should_never_be_sent")
 
 	tarBytes, tarSHA := makeTarGz(t, map[string]string{
 		"repo-v1.0.0/idp/custom-sso/plat5.plugin.yml": `schema: 1
 name: custom-sso
 type: idp
-description: Custom private SSO
+description: Custom SSO
 `,
 	})
 
@@ -66,24 +68,21 @@ name: acme
 entries:
   - id: custom-sso
     type: idp
-    description: Custom private SSO
+    description: Custom SSO
     versions:
       - version: 1.0.0
         cli: ">=0.18.0"
-        source: acme-corp/private-plugins//idp/custom-sso@v1.0.0
+        source: acme-corp/public-plugins//idp/custom-sso@v1.0.0
         sha256: ` + tarSHA + "\n"
 
 	var sawAuthHeader string
-	var sawIfNoneMatch string
-	indexHits := 0
-
 	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		sawAuthHeader = req.Header.Get("Authorization")
+		if a := req.Header.Get("Authorization"); a != "" {
+			sawAuthHeader = a
+		}
 		switch {
 		case strings.HasSuffix(req.URL.Path, "/registry.yml"):
-			indexHits++
 			if req.Header.Get("If-None-Match") == `"etag-v1"` {
-				sawIfNoneMatch = req.Header.Get("If-None-Match")
 				return &http.Response{StatusCode: http.StatusNotModified, Body: io.NopCloser(strings.NewReader(""))}, nil
 			}
 			hdr := make(http.Header)
@@ -109,11 +108,10 @@ entries:
 	res := &Resolver{
 		GitHubBase: "https://gh.test",
 		HTTPClient: client,
-		Token:      "ghp_secret_token",
 		CLIVersion: "0.18.0",
 	}
 
-	// Resolve qualified 3rd-party entry → exercises GitHub token, subdir extraction, and sha256 verification.
+	// Resolve qualified 3rd-party entry → exercises subdir extraction and sha256 verification with zero auth headers.
 	p, err := res.Resolve("acme/custom-sso")
 	if err != nil {
 		t.Fatalf("Resolve(acme/custom-sso): %v", err)
@@ -122,16 +120,21 @@ entries:
 	if p.Manifest.Name != "custom-sso" || p.Manifest.Type != plugin.TypeIdP {
 		t.Fatalf("unexpected plugin: %+v", p.Manifest)
 	}
-	if sawAuthHeader != "Bearer ghp_secret_token" {
-		t.Fatalf("expected Bearer token header, got %q", sawAuthHeader)
+	if sawAuthHeader != "" {
+		t.Fatalf("HTTP requests must not send Authorization headers, got %q", sawAuthHeader)
 	}
 
 	// Direct monorepo subpath without registry lookup.
-	p2, err := res.Resolve("acme-corp/private-plugins//idp/custom-sso@v1.0.0")
+	p2, err := res.Resolve("acme-corp/public-plugins//idp/custom-sso@v1.0.0")
 	if err != nil {
 		t.Fatalf("Resolve(direct subdir): %v", err)
 	}
 	p2.Close()
+
+	// 404 on GitHub shorthand returns a helpful hint to use a Git/SSH URL for private repos.
+	if _, err := res.Resolve("acme-corp/private-repo@v9.9.9"); err == nil || !strings.Contains(err.Error(), "git@github.com") {
+		t.Fatalf("expected private repo Git URL hint on 404, got %v", err)
+	}
 
 	// Offline fallback: network failure on default registry falls back to embedded fallback_registry.yml!
 	offlineRes := &Resolver{
@@ -148,10 +151,6 @@ entries:
 	if err != nil || len(results) != 1 || results[0].Entry.ID != "auth0" {
 		t.Fatalf("offline fallback Search(auth0): %+v err=%v", results, err)
 	}
-
-	// Verify unused variable sanity check.
-	_ = indexHits
-	_ = sawIfNoneMatch
 }
 
 func TestThirdPartyRegistryAmbiguityError(t *testing.T) {
@@ -221,7 +220,6 @@ func TestTokenNotLeakedToThirdPartyAndTarDotRoot(t *testing.T) {
 
 	res := &Resolver{
 		HTTPClient: client,
-		Token:      "ghp_do_not_leak_me",
 		CLIVersion: "0.18.0",
 	}
 	p, err := res.Resolve("https://thirdparty.example.com/plugin.tar.gz")

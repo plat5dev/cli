@@ -97,17 +97,25 @@ Every slot flag (`--preset`, `--service`, `--auth`, `--authz`, `--operator-auth`
 | Bare ID | `stripe-billing` | Default registry first, then registered third-party registries. Errors if ambiguous across two third-party registries. |
 | Registry-qualified | `acme/okta-internal` | Looked up only in the `acme` registry. |
 | Version-pinned | `auth0@1.0.0` or `acme/okta@2.1.0` | Exact version from the registry. |
-| GitHub repo | `owner/repo` or `owner/repo@v1.2.0` | Downloads `https://github.com/owner/repo/archive/<ref>.tar.gz`. |
+| GitHub repo (public) | `owner/repo` or `owner/repo@v1.2.0` | Downloads `https://github.com/owner/repo/archive/<ref>.tar.gz` (unauthenticated). |
 | GitHub monorepo subdir | `owner/repo//service/stripe-billing@v1.2.0` | Downloads archive and extracts only `service/stripe-billing` as the plugin root. |
+| Git repository (SSH / HTTPS) | `git@gitlab.com:acme/plugins.git//service/billing@v1.2.0`, `ssh://...`, `https://.../*.git` | Clones via your local `git` binary (inheriting SSH agent, `~/.ssh/config`, and Git credential helpers). |
 | Archive URL | `https://example.com/plugin.tar.gz` | Downloads and extracts `.tar.gz`. |
 | Local directory | `./my-plugin` or `/abs/path/my-plugin` | Loads directly from disk (no network). |
 | Disabled | `none` | Explicitly turns a single-select slot off. |
 
-For `type: service` plugins, append `--as <name>` (on `plat5 add`) or `<ref>:<name>` (on repeatable `--service` flags, e.g. `--service go-fiber-api:orders`) to override the default `service_name`.
+For `type: service` plugins, append `--as <name>` (on `plat5 add`) or `<ref>:<name>` (on repeatable `--service` flags, e.g. `--service go-fiber-service:orders`) to override the default `service_name`.
 
-### Private repositories
+### Private repositories (GitLab, GitHub, Bitbucket, self-hosted)
 
-When fetching from GitHub (either a registry or a plugin archive), the CLI sends `Authorization: Bearer <token>` if `GITHUB_TOKEN` or `GH_TOKEN` is set in the environment. This lets organizations host private registries and internal domain slices without custom infrastructure.
+The CLI does **not** manage provider tokens (`GITHUB_TOKEN`, `GITLAB_TOKEN`, etc.). For any private registry or plugin repository, pass its Git URL (`git@...`, `ssh://...`, `git+https://...`, or `https://.../*.git`):
+
+```bash
+plat5 registry add acme git@gitlab.com:acme/plat5-registry.git
+plat5 add git@github.com:acme/internal-slices.git//services/billing@v1.2.0
+```
+
+Plat5 delegates these directly to your local `git` binary with `GIT_TERMINAL_PROMPT=0`, automatically using your SSH agent, `~/.ssh/config`, hardware keys, or configured Git credential helpers across GitHub, GitLab, Bitbucket, Gitea, and self-hosted Git servers. Git registries are cached as shallow clones under `$XDG_CACHE_HOME/plat5/registries/<name>/repo` and refreshed on `plat5 registry update`.
 
 ## Local registry configuration & caching
 

@@ -17,7 +17,7 @@ Unblock external IdPs, Operator SSO, Grafana Cloud / OTLP vendors, and project-o
 
 Replace `scaffold.go` / `template/` with the pure `Plan`-based composition engine (see [`concepts/composition.md`](concepts/composition.md), [`reference/plugin.md`](reference/plugin.md), [`reference/registry.md`](reference/registry.md)).
 
-- [ ] `internal/registry`: `registry.yml` parser + schema validator, `$XDG_CONFIG_HOME/plat5/registries.yml`, ETag cache, `cli:` semver matching, `owner/repo//subdir@ref`, `GITHUB_TOKEN`/`GH_TOKEN`, `--sources` local registry support, and `plat5 registry` subcommands (`list`, `add`, `remove`, `update`, `search`, `validate`).
+- [ ] `internal/registry`: `registry.yml` parser + schema validator, `$XDG_CONFIG_HOME/plat5/registries.yml`, ETag cache, `cli:` semver matching, `owner/repo//subdir@ref`, native `git` transport (SSH / HTTPS `.git`), `--sources` local registry support, and `plat5 registry` subcommands (`list`, `add`, `remove`, `update`, `search`, `validate`).
 - [ ] `internal/plugin`: `plat5.plugin.yml` parser + strict validation, `requires`/`conflicts` checker.
 - [ ] `internal/blueprint`: pure `Build(Spec, Plugins) (Plan, error)` — `[[ ]]` template renderer, RFC 7396 fragment merging for `plat5.yml` / `plat5.local.yml` / `operator.yml`, multi-service `type: service` (`0..N` + `--as <name>`), `routegen.Generate` with resolved `permission_separator`, in-memory `plat5yml.Config.Validate()` (including cross-service route overlap detection), `.env.local` (`0600`) + `.env.example` + `.gitignore` emission, reproducible CLI command formatter.
 - [ ] Refactor `internal/cmd/init.go` to struct-bound flags (no package globals) + repeatable `--service` + `--spec <file|->` + `--dry-run`.
