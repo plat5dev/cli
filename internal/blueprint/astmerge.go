@@ -50,7 +50,19 @@ func mergeMappingNode(dst *yaml.Node, patch map[string]any) error {
 		idx := findMappingKey(dst, k)
 		if val == nil {
 			if idx >= 0 {
+				hc := dst.Content[idx].HeadComment
 				dst.Content = append(dst.Content[:idx], dst.Content[idx+2:]...)
+				if hc != "" {
+					if idx < len(dst.Content) {
+						if dst.Content[idx].HeadComment == "" {
+							dst.Content[idx].HeadComment = hc
+						} else {
+							dst.Content[idx].HeadComment = hc + "\n" + dst.Content[idx].HeadComment
+						}
+					} else if dst.HeadComment == "" {
+						dst.HeadComment = hc
+					}
+				}
 			}
 			continue
 		}

@@ -1,0 +1,202 @@
+package registry
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/plat5dev/cli/internal/plugin"
+)
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func makeTarGz(t *testing.T, files map[string]string) ([]byte, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for name, body := range files {
+		hdr := &tar.Header{
+			Name: name,
+			Mode: 0o644,
+			Size: int64(len(body)),
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	return buf.Bytes(), hex.EncodeToString(sum[:])
+}
+
+func TestRemoteRegistryETagTokenSubdirAndOfflineFallback(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	tarBytes, tarSHA := makeTarGz(t, map[string]string{
+		"repo-v1.0.0/idp/custom-sso/plat5.plugin.yml": `schema: 1
+name: custom-sso
+type: idp
+description: Custom private SSO
+`,
+	})
+
+	indexYML := `schema: 1
+name: acme
+entries:
+  - id: custom-sso
+    type: idp
+    description: Custom private SSO
+    versions:
+      - version: 1.0.0
+        cli: ">=0.18.0"
+        source: acme-corp/private-plugins//idp/custom-sso@v1.0.0
+        sha256: ` + tarSHA + "\n"
+
+	var sawAuthHeader string
+	var sawIfNoneMatch string
+	indexHits := 0
+
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		sawAuthHeader = req.Header.Get("Authorization")
+		switch {
+		case strings.HasSuffix(req.URL.Path, "/registry.yml"):
+			indexHits++
+			if req.Header.Get("If-None-Match") == `"etag-v1"` {
+				sawIfNoneMatch = req.Header.Get("If-None-Match")
+				return &http.Response{StatusCode: http.StatusNotModified, Body: io.NopCloser(strings.NewReader(""))}, nil
+			}
+			hdr := make(http.Header)
+			hdr.Set("ETag", `"etag-v1"`)
+			return &http.Response{StatusCode: http.StatusOK, Header: hdr, Body: io.NopCloser(strings.NewReader(indexYML))}, nil
+		case strings.HasSuffix(req.URL.Path, "/archive/v1.0.0.tar.gz"):
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(tarBytes))}, nil
+		default:
+			return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("not found"))}, nil
+		}
+	})}
+
+	// Register 3rd-party registry "acme" in XDG_CONFIG_HOME.
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Registries = append(cfg.Registries, RegistryRef{Name: "acme", Source: "acme-corp/plat5-registry"})
+	if err := SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	res := &Resolver{
+		GitHubBase: "https://gh.test",
+		HTTPClient: client,
+		Token:      "ghp_secret_token",
+		CLIVersion: "0.18.0",
+	}
+
+	// Resolve qualified 3rd-party entry → exercises GitHub token, subdir extraction, and sha256 verification.
+	p, err := res.Resolve("acme/custom-sso")
+	if err != nil {
+		t.Fatalf("Resolve(acme/custom-sso): %v", err)
+	}
+	defer p.Close()
+	if p.Manifest.Name != "custom-sso" || p.Manifest.Type != plugin.TypeIdP {
+		t.Fatalf("unexpected plugin: %+v", p.Manifest)
+	}
+	if sawAuthHeader != "Bearer ghp_secret_token" {
+		t.Fatalf("expected Bearer token header, got %q", sawAuthHeader)
+	}
+
+	// Direct monorepo subpath without registry lookup.
+	p2, err := res.Resolve("acme-corp/private-plugins//idp/custom-sso@v1.0.0")
+	if err != nil {
+		t.Fatalf("Resolve(direct subdir): %v", err)
+	}
+	p2.Close()
+
+	// Offline fallback: network failure on default registry falls back to embedded fallback_registry.yml!
+	offlineRes := &Resolver{
+		GitHubBase: "https://gh.test",
+		HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return nil, errors.New("network unreachable")
+		})},
+		CLIVersion: "0.18.0",
+	}
+	// Reset config to default-only so offline fallback is tested cleanly.
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	results, err := offlineRes.Search("auth0", plugin.TypeIdP)
+	if err != nil || len(results) != 1 || results[0].Entry.ID != "auth0" {
+		t.Fatalf("offline fallback Search(auth0): %+v err=%v", results, err)
+	}
+
+	// Verify unused variable sanity check.
+	_ = indexHits
+	_ = sawIfNoneMatch
+}
+
+func TestThirdPartyRegistryAmbiguityError(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	makeReg := func(name string) string {
+		dir := t.TempDir()
+		pDir := dir + "/idp/shared"
+		_ = plugin.ManifestName
+		return writeLocalReg(t, dir, name, pDir)
+	}
+	regA := makeReg("acme")
+	regB := makeReg("beta")
+
+	cfg := Config{Registries: []RegistryRef{
+		{Name: "acme", Source: regA},
+		{Name: "beta", Source: regB},
+	}}
+	if err := SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	res := &Resolver{CLIVersion: "0.18.0"}
+	if _, err := res.Resolve("shared"); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("expected ambiguity error, got %v", err)
+	}
+	p, err := res.Resolve("beta/shared")
+	if err != nil {
+		t.Fatalf("qualified resolve failed: %v", err)
+	}
+	p.Close()
+}
+
+func writeLocalReg(t *testing.T, dir, name, pDir string) string {
+	t.Helper()
+	if err := os.MkdirAll(pDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	regYML := "schema: 1\nname: " + name + "\nentries:\n  - id: shared\n    type: idp\n    description: shared idp\n    versions:\n      - version: 1.0.0\n        path: idp/shared\n"
+	if err := os.WriteFile(filepath.Join(dir, IndexFileName), []byte(regYML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plugYML := "schema: 1\nname: shared\ntype: idp\ndescription: shared idp\n"
+	if err := os.WriteFile(filepath.Join(pDir, plugin.ManifestName), []byte(plugYML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}

@@ -3,9 +3,12 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/plat5dev/cli/internal/blueprint"
+	"github.com/plat5dev/cli/internal/plugin"
 	"github.com/plat5dev/cli/internal/prompt"
 	"github.com/plat5dev/cli/internal/registry"
 	"github.com/spf13/cobra"
@@ -206,7 +209,7 @@ func newRegistrySearchCmd() *cobra.Command {
 func newRegistryValidateCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "validate [directory]",
-		Short: "Validate registry.yml and every inline plat5.plugin.yml offline",
+		Short: "Validate registry.yml, inline plat5.plugin.yml manifests, and sample assemblies offline",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dir := "."
@@ -221,15 +224,110 @@ func newRegistryValidateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			assembled, assemblyProblems := validateRegistrySampleAssemblies(abs)
+			problems = append(problems, assemblyProblems...)
 			if len(problems) > 0 {
 				for _, p := range problems {
 					fmt.Println("✗", p)
 				}
 				return errors.New("registry validation failed")
 			}
-			fmt.Printf("✓ %s is valid.\n", filepath.Join(abs, registry.IndexFileName))
+			fmt.Printf("✓ %s is valid (%d sample assemblies passed plat5.yml validation).\n",
+				filepath.Join(abs, registry.IndexFileName), assembled)
 			return nil
 		},
+	}
+}
+
+// validateRegistrySampleAssemblies test-assembles every inline plugin in dir
+// against a baseline preset through blueprint.Build (running plat5yml schema
+// validation and config.Parse in memory).
+func validateRegistrySampleAssemblies(dir string) (int, []string) {
+	data, err := os.ReadFile(filepath.Join(dir, registry.IndexFileName))
+	if err != nil {
+		return 0, nil
+	}
+	idx, err := registry.ParseIndex(data)
+	if err != nil {
+		return 0, nil
+	}
+	// Find a baseline saas/minimal preset inside this registry if present, else synthesize one.
+	var basePreset *plugin.Plugin
+	for _, want := range []string{"saas", "minimal"} {
+		for _, e := range idx.Entries {
+			if e.Type == plugin.TypePreset && e.ID == want && len(e.Versions) > 0 && e.Versions[0].Path != "" {
+				if p, err := plugin.LoadDir(filepath.Join(dir, filepath.FromSlash(e.Versions[0].Path))); err == nil {
+					basePreset = p
+					break
+				}
+			}
+		}
+		if basePreset != nil {
+			break
+		}
+	}
+	if basePreset == nil {
+		basePreset = &plugin.Plugin{
+			Manifest: plugin.Manifest{
+				Schema: 1, Name: "saas", Type: plugin.TypePreset, Description: "baseline",
+				Fragments: plugin.Fragments{Plat5: map[string]any{
+					"kinds": map[string]any{
+						"organization": map[string]any{"path": "/orgs/{organization}", "list_permission": "[[.Perm \"organization\" \"read\"]]"},
+						"project":      map[string]any{"parent": "organization", "path": "/projects/{project}", "list_permission": "[[.Perm \"project\" \"read\"]]"},
+					},
+					"roles": map[string]any{
+						"admin": map[string]any{"permissions": []any{"*"}, "bindable_at": []any{"organization", "project"}},
+					},
+					"creator_role": "admin",
+				}},
+			},
+			Slot: plugin.SlotPreset,
+		}
+	}
+
+	spec := blueprint.Spec{
+		ProjectID: "validate-check",
+		Versions:  map[string]string{"plat5": "v0.19.0", "auth": "v0.4.2", "operator": "v0.9.0"},
+	}
+	var problems []string
+	count := 0
+	for _, e := range idx.Entries {
+		if e.Type == plugin.TypeRecipe || len(e.Versions) == 0 || e.Versions[0].Path == "" {
+			continue
+		}
+		p, err := plugin.LoadDir(filepath.Join(dir, filepath.FromSlash(e.Versions[0].Path)))
+		if err != nil {
+			continue
+		}
+		fillDummyPrompts(p)
+		list := []*plugin.Plugin{p}
+		if p.Manifest.Type != plugin.TypePreset {
+			list = []*plugin.Plugin{basePreset, p}
+		}
+		if _, err := blueprint.Build(spec, list, nil); err != nil {
+			problems = append(problems, fmt.Sprintf("sample assembly %s (%s): %v", e.ID, e.Type, err))
+		}
+		count++
+	}
+	return count, problems
+}
+
+func fillDummyPrompts(p *plugin.Plugin) {
+	for _, pr := range p.Manifest.Prompts {
+		switch {
+		case pr.Default != "" && !strings.Contains(pr.Default, "[["):
+			p.Prompts[pr.Key] = pr.Default
+		case pr.Type == "secret":
+			p.Prompts[pr.Key] = "dummy_secret_value"
+		case pr.Validate == "http_url" || pr.Validate == "url":
+			p.Prompts[pr.Key] = "https://example.com/endpoint"
+		case pr.Validate == "hostname":
+			p.Prompts[pr.Key] = "example.com"
+		case pr.Validate == "email":
+			p.Prompts[pr.Key] = "dev@example.com"
+		default:
+			p.Prompts[pr.Key] = "sample"
+		}
 	}
 }
 
