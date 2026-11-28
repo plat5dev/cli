@@ -116,7 +116,7 @@ func NewModel(cat *Catalog, opts Options) Model {
 		preset:          "saas",
 		auth:            "plat5-auth",
 		authz:           "plat5-rbac",
-		services:        []string{"bun-effect-api"},
+		services:        []string{"bun-effect-tasks-api"},
 		customerConsole: "solid-customer-console",
 		operatorConsole: "solid-operator-console",
 		operatorMode:    "plat5-auth",

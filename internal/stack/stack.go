@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -346,11 +347,23 @@ func (s *Stack) Env() []string {
 	}
 	env["AUTH_REDIRECT_URIS"] = strings.Join(c.AuthRedirectURIs(), ",")
 
-	// Remote OTLP endpoint for alloy-only mode.
+	// Remote OTLP endpoint and headers for alloy-only mode.
 	if s.Has(config.ModuleObservability) && c.ObservabilityMode == config.ObservabilityAlloyOnly {
 		env["REMOTE_OTLP_ENDPOINT"] = c.OtelEndpoint
 		if hdrs := c.OtelHeadersEnv(); hdrs != "" {
 			env["REMOTE_OTLP_AUTH_HEADER"] = hdrs
+		}
+		remoteHeaders := map[string]string{}
+		for k, v := range c.OtelHeaders {
+			remoteHeaders[k] = v
+		}
+		if _, hasAuth := remoteHeaders["Authorization"]; !hasAuth {
+			if id, tok := c.Env["GRAFANA_CLOUD_INSTANCE_ID"], c.Env["GRAFANA_CLOUD_TOKEN"]; id != "" && tok != "" {
+				remoteHeaders["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(id+":"+tok))
+			}
+		}
+		if raw, err := json.Marshal(remoteHeaders); err == nil {
+			env["REMOTE_OTLP_HEADERS_JSON"] = string(raw)
 		}
 	}
 

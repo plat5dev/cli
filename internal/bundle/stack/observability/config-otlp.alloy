@@ -31,15 +31,10 @@ otelcol.processor.batch "default" {
   }
 }
 
-otelcol.auth.basic "remote" {
-  username = sys.env("GRAFANA_CLOUD_INSTANCE_ID")
-  password = sys.env("GRAFANA_CLOUD_TOKEN")
-}
-
 otelcol.exporter.otlphttp "remote" {
   client {
     endpoint = sys.env("REMOTE_OTLP_ENDPOINT")
-    auth     = otelcol.auth.basic.remote.handler
+    headers  = encoding.from_json(sys.env("REMOTE_OTLP_HEADERS_JSON"))
   }
 }
 

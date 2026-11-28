@@ -3,6 +3,7 @@ package schema
 import (
 	"fmt"
 	"sort"
+	"strings"
 )
 
 // checkStaticRules validates offline semantic rules that JSON Schema alone
@@ -87,15 +88,32 @@ func checkStaticRules(instance any) []FieldError {
 		}
 	}
 
-	// Services & scopes: static route/scope restrictions.
+	// Services & scopes: static route/scope restrictions + cross-service route collision checks.
 	services, _ := cfg["services"].(map[string]any)
-	for svcName, svcRaw := range services {
+	chainPaths, chainHosts := kindChainInfo(kinds)
+	seenRoutes := map[string]string{} // "<host> <METHOD> <pathShape>" -> "<service> (<scope>)"
+
+	svcNames := make([]string, 0, len(services))
+	for svcName := range services {
+		svcNames = append(svcNames, svcName)
+	}
+	sort.Strings(svcNames)
+
+	for _, svcName := range svcNames {
+		svcRaw := services[svcName]
 		svc, ok := svcRaw.(map[string]any)
 		if !ok {
 			continue
 		}
 		scopes, _ := svc["scopes"].(map[string]any)
-		for scopeName, scopeRaw := range scopes {
+		scopeNames := make([]string, 0, len(scopes))
+		for scopeName := range scopes {
+			scopeNames = append(scopeNames, scopeName)
+		}
+		sort.Strings(scopeNames)
+
+		for _, scopeName := range scopeNames {
+			scopeRaw := scopes[scopeName]
 			scopeAt := fmt.Sprintf("services.%s.scopes.%s", svcName, scopeName)
 			_, isKind := kinds[scopeName]
 			isPublic := scopeName == "public"
@@ -146,13 +164,27 @@ func checkStaticRules(instance any) []FieldError {
 					}
 				}
 
+				rpath, _ := route["path"].(string)
+				var verbs []string
+
 				switch methods := route["methods"].(type) {
 				case []any:
 					if isKind && !routeHasPerms {
 						add(routeAt+".permissions", fmt.Sprintf("required in a %s scope: a permission, list of permissions, or any_member", scopeName))
 					}
+					for _, v := range methods {
+						if verb, ok := v.(string); ok && verb != "" {
+							verbs = append(verbs, strings.ToUpper(verb))
+						}
+					}
 				case map[string]any:
-					for verb, mRaw := range methods {
+					mVerbs := make([]string, 0, len(methods))
+					for verb := range methods {
+						mVerbs = append(mVerbs, verb)
+					}
+					sort.Strings(mVerbs)
+					for _, verb := range mVerbs {
+						mRaw := methods[verb]
 						m, _ := mRaw.(map[string]any)
 						_, mHasPerms := m["permissions"]
 						_, mHasAudit := m["audit"]
@@ -181,6 +213,24 @@ func checkStaticRules(instance any) []FieldError {
 						if isKind && !routeHasPerms && !mHasPerms {
 							add(verbAt+".permissions", fmt.Sprintf("required for %s in a %s scope: a permission, list of permissions, or any_member", verb, scopeName))
 						}
+						if verb != "" {
+							verbs = append(verbs, strings.ToUpper(verb))
+						}
+					}
+				}
+
+				if rpath != "" {
+					pub := expandScopePublicPath(chainPaths, scopeName, rpath)
+					shape := normalizeRouteShape(pub)
+					host := chainHosts[scopeName]
+					owner := fmt.Sprintf("services.%s.scopes.%s", svcName, scopeName)
+					for _, verb := range verbs {
+						key := host + " " + verb + " " + shape
+						if prev, dup := seenRoutes[key]; dup {
+							add(routeAt, fmt.Sprintf("route %s %s collides with %s", verb, pub, prev))
+						} else {
+							seenRoutes[key] = owner
+						}
 					}
 				}
 			}
@@ -189,4 +239,60 @@ func checkStaticRules(instance any) []FieldError {
 
 	sort.SliceStable(errs, func(i, j int) bool { return errs[i].Path < errs[j].Path })
 	return errs
+}
+
+func kindChainInfo(kinds map[string]any) (paths map[string]string, hosts map[string]string) {
+	paths = make(map[string]string, len(kinds))
+	hosts = make(map[string]string, len(kinds))
+	for name := range kinds {
+		var pieces []string
+		cur := name
+		seen := map[string]bool{}
+		rootHost := ""
+		for cur != "" && !seen[cur] {
+			seen[cur] = true
+			km, ok := kinds[cur].(map[string]any)
+			if !ok {
+				break
+			}
+			if p, ok := km["path"].(string); ok && p != "" {
+				pieces = append(pieces, p)
+			}
+			if h, ok := km["host"].(string); ok && h != "" {
+				rootHost = h
+			}
+			parent, _ := km["parent"].(string)
+			cur = parent
+		}
+		for i, j := 0, len(pieces)-1; i < j; i, j = i+1, j-1 {
+			pieces[i], pieces[j] = pieces[j], pieces[i]
+		}
+		paths[name] = strings.Join(pieces, "")
+		hosts[name] = rootHost
+	}
+	return paths, hosts
+}
+
+func expandScopePublicPath(chainPaths map[string]string, scope, routePath string) string {
+	if scope == "user" || scope == "public" {
+		return routePath
+	}
+	base := chainPaths[scope]
+	if routePath == "/" {
+		return base
+	}
+	return base + routePath
+}
+
+func normalizeRouteShape(p string) string {
+	parts := strings.Split(strings.TrimSuffix(p, "/"), "/")
+	for i, seg := range parts {
+		if len(seg) >= 2 && seg[0] == '{' && seg[len(seg)-1] == '}' {
+			parts[i] = "{*}"
+		}
+	}
+	if len(parts) == 1 && parts[0] == "" {
+		return "/"
+	}
+	return strings.Join(parts, "/")
 }

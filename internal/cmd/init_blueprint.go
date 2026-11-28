@@ -38,7 +38,7 @@ var (
 func registerComposableInitFlags(cmd *cobra.Command) {
 	f := cmd.Flags()
 	f.StringVar(&initRecipe, "recipe", "", "Named starter recipe from a registry (e.g. quickstart, b2b-saas, enterprise-sso)")
-	f.StringArrayVar(&initServices, "service", nil, "Add a type: service plugin (repeatable; optional :name alias, e.g. go-fiber-api:orders)")
+	f.StringArrayVar(&initServices, "service", nil, "Add a type: service plugin (repeatable; optional :name alias, e.g. go-fiber-service:orders)")
 	f.StringVar(&initAuth, "auth", "", "Customer auth IdP plugin (plat5-auth, auth0, okta, keycloak, custom-oidc)")
 	f.StringVar(&initAuthZ, "authz", "", "Customer authorizer plugin (plat5-rbac, cerbos, topaz, custom-authzen)")
 	f.StringVar(&initOperatorAuth, "operator-auth", "", "Operator IdP plugin (plat5-auth, okta, auth0, custom-oidc)")

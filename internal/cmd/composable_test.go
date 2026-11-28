@@ -78,7 +78,7 @@ func TestComposableCLIBlackBox(t *testing.T) {
 		"--preset", "enterprise",
 		"--auth", "auth0", "--set", "auth0.domain=acme.us.auth0.com", "--set", "auth0.audience=https://api.acme.com",
 		"--authz", "cerbos",
-		"--service", "go-fiber-api",
+		"--service", "go-fiber-tasks-api",
 		"--ci", "github-actions",
 		"-y",
 	)

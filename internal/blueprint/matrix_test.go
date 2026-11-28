@@ -160,8 +160,11 @@ func TestCombinatorialInitMatrix(t *testing.T) {
 		}
 	}
 
-	// 2. All services x compatible presets + Topaz/Cerbos authz + observability modes
-	services := []string{"go-fiber-api", "bun-effect-api", "node-fastify-api", "go-topaz-api"}
+	// 2. All services x compatible presets + observability modes
+	services := []string{
+		"go-fiber-service", "bun-effect-service", "node-fastify-service",
+		"go-fiber-tasks-api", "bun-effect-tasks-api", "node-fastify-tasks-api", "go-topaz-documents-api",
+	}
 	for _, svc := range services {
 		for _, obs := range observabilities {
 			name := "svc/" + svc + "/" + obs
@@ -222,7 +225,7 @@ func TestCombinatorialInitMatrix(t *testing.T) {
 		noOpSpec.NoOperator = true
 		plan, err := Build(noOpSpec, []*plugin.Plugin{
 			mustLoad(t, res, "saas", plugin.SlotPreset, "", nil),
-			mustLoad(t, res, "go-fiber-api", plugin.SlotService, "api", nil),
+			mustLoad(t, res, "go-fiber-tasks-api", plugin.SlotService, "api", nil),
 		}, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -241,7 +244,7 @@ func TestCombinatorialInitMatrix(t *testing.T) {
 	t.Run("negative/minimal-missing-project-kind", func(t *testing.T) {
 		_, err := Build(baseSpec, []*plugin.Plugin{
 			mustLoad(t, res, "minimal", plugin.SlotPreset, "", nil),
-			mustLoad(t, res, "go-fiber-api", plugin.SlotService, "api", nil),
+			mustLoad(t, res, "go-fiber-tasks-api", plugin.SlotService, "api", nil),
 		}, nil)
 		if err == nil || !strings.Contains(err.Error(), `requires kind "project"`) {
 			t.Fatalf("expected missing kind error, got %v", err)
@@ -288,14 +291,14 @@ func TestDay2AddMatrix(t *testing.T) {
 		{"add-env-overlays", "env-overlays", plugin.SlotDeploy, ""},
 		{"add-customer-console", "solid-customer-console", plugin.SlotCustomerConsole, ""},
 		{"add-operator-console", "solid-operator-console", plugin.SlotOperatorConsole, ""},
-		{"add-second-service-orders", "go-fiber-api", plugin.SlotService, "orders"},
+		{"add-second-service-orders", "go-fiber-service", plugin.SlotService, "orders"},
 	}
 
 	for _, tc := range addCases {
 		t.Run(tc.name, func(t *testing.T) {
 			initPlan, err := Build(baseSpec, []*plugin.Plugin{
 				mustLoad(t, res, "saas", plugin.SlotPreset, "", nil),
-				mustLoad(t, res, "go-fiber-api", plugin.SlotService, "api", nil),
+				mustLoad(t, res, "go-fiber-tasks-api", plugin.SlotService, "api", nil),
 			}, nil)
 			if err != nil {
 				t.Fatal(err)

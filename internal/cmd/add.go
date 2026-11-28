@@ -35,7 +35,7 @@ func newAddCmd() *cobra.Command {
 		Long: `Add a plugin from a registry, GitHub repo (owner/repo//subdir@ref), .tar.gz URL,
 or local directory to an existing Plat5 project.
 
-  plat5 add go-fiber-api --as orders
+  plat5 add go-fiber-service --as orders
   plat5 add cerbos --slot operator-authz
   plat5 add grafana-cloud
   plat5 add github-actions --dry-run`,

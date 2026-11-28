@@ -40,8 +40,8 @@ func TestGeneratedProjectsComposeConfig(t *testing.T) {
 				{"cerbos", plugin.SlotAuthZ, ""},
 				{"cerbos", plugin.SlotOperatorAuthZ, ""},
 				{"okta", plugin.SlotOperatorAuth, ""},
-				{"go-fiber-api", plugin.SlotService, "api"},
-				{"go-fiber-api", plugin.SlotService, "orders"},
+				{"go-fiber-tasks-api", plugin.SlotService, "api"},
+				{"go-fiber-service", plugin.SlotService, "orders"},
 				{"solid-customer-console", plugin.SlotCustomerConsole, ""},
 				{"solid-operator-console", plugin.SlotOperatorConsole, ""},
 				{"grafana-cloud", plugin.SlotObservability, ""},
@@ -52,7 +52,7 @@ func TestGeneratedProjectsComposeConfig(t *testing.T) {
 			specs: []struct{ ref, slot, as string }{
 				{"saas", plugin.SlotPreset, ""},
 				{"topaz", plugin.SlotAuthZ, ""},
-				{"bun-effect-api", plugin.SlotService, "api"},
+				{"bun-effect-tasks-api", plugin.SlotService, "api"},
 				{"solid-customer-console", plugin.SlotCustomerConsole, ""},
 				{"local-lgtm", plugin.SlotObservability, ""},
 			},
@@ -61,7 +61,7 @@ func TestGeneratedProjectsComposeConfig(t *testing.T) {
 			name: "saas-node-fastify-go-topaz",
 			specs: []struct{ ref, slot, as string }{
 				{"saas", plugin.SlotPreset, ""},
-				{"node-fastify-api", plugin.SlotService, "api"},
+				{"node-fastify-tasks-api", plugin.SlotService, "api"},
 				{"custom-otlp", plugin.SlotObservability, ""},
 			},
 		},

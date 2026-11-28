@@ -53,7 +53,9 @@ func TestValidateAndResolveSiblingRegistry(t *testing.T) {
 	}{
 		{"auth0", plugin.TypeIdP},
 		{"cerbos", plugin.TypeAuthorizer},
-		{"go-fiber-api", plugin.TypeService},
+		{"go-fiber-service", plugin.TypeService},
+		{"go-fiber-tasks-api", plugin.TypeService},
+		{"go-topaz-documents-api", plugin.TypeService},
 		{"solid-customer-console", plugin.TypeCustomerConsole},
 		{"grafana-cloud", plugin.TypeObservability},
 		{"github-actions", plugin.TypeCI},

@@ -59,7 +59,7 @@ func LoadCatalog(res *registry.Resolver) (*Catalog, error) {
 		plugin.TypePreset:        {"saas", "minimal", "enterprise", "public"},
 		plugin.TypeIdP:           {"plat5-auth", "auth0", "okta", "keycloak", "custom-oidc"},
 		plugin.TypeAuthorizer:    {"plat5-rbac", "cerbos", "topaz", "custom-authzen"},
-		plugin.TypeService:       {"bun-effect-api", "go-fiber-api", "node-fastify-api", "go-topaz-api"},
+		plugin.TypeService:       {"bun-effect-tasks-api", "go-fiber-tasks-api", "node-fastify-tasks-api", "go-topaz-documents-api", "go-fiber-service", "bun-effect-service", "node-fastify-service"},
 		plugin.TypeObservability: {"local-lgtm", "grafana-cloud", "custom-otlp"},
 	}
 	for typ, items := range cat.ByType {

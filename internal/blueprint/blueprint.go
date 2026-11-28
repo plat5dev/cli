@@ -166,12 +166,19 @@ func (p *Plan) FormatDryRun() string {
 
 // Apply writes every FileOp in the plan under dir.
 func (p *Plan) Apply(dir string, force bool) ([]string, error) {
-	if !force {
-		for _, op := range p.Ops {
-			if op.Kind != OpCreate {
-				continue
-			}
-			target := filepath.Join(dir, filepath.FromSlash(op.Path))
+	absRoot, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, op := range p.Ops {
+		if _, err := validateRelPath(op.Path, false); err != nil {
+			return nil, fmt.Errorf("plan path %q: %w", op.Path, err)
+		}
+		target := filepath.Join(absRoot, filepath.FromSlash(op.Path))
+		if !isWithinDir(absRoot, target) {
+			return nil, fmt.Errorf("plan path %q escapes project directory", op.Path)
+		}
+		if !force && op.Kind == OpCreate {
 			if _, err := os.Stat(target); err == nil {
 				return nil, fmt.Errorf("%s already exists (--force to overwrite)", op.Path)
 			}
@@ -179,7 +186,7 @@ func (p *Plan) Apply(dir string, force bool) ([]string, error) {
 	}
 	var written []string
 	for _, op := range p.Ops {
-		target := filepath.Join(dir, filepath.FromSlash(op.Path))
+		target := filepath.Join(absRoot, filepath.FromSlash(op.Path))
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return written, err
 		}
@@ -222,8 +229,14 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		permSep = existing.PermissionSep
 	}
 	for _, p := range plugins {
-		if p.Slot == plugin.SlotAuthZ && p.Manifest.Capabilities.PermissionSeparator != "" {
-			permSep = p.Manifest.Capabilities.PermissionSeparator
+		if p.Slot == plugin.SlotAuthZ {
+			if p.Manifest.Capabilities.PermissionSeparator != "" {
+				permSep = p.Manifest.Capabilities.PermissionSeparator
+			}
+			// Honor dynamic separator prompt (e.g. custom-authzen's separator select).
+			if sep := promptSeparatorValue(p); sep != "" {
+				permSep = sep
+			}
 		}
 		if p.Slot == plugin.SlotService && p.Manifest.Capabilities.PermissionSeparator != "" {
 			permSep = p.Manifest.Capabilities.PermissionSeparator
@@ -300,6 +313,14 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		}
 	}
 
+	// Track secret prompt values across all plugins so we can verify no secret
+	// leaks into any non-.env.local output file.
+	type secretEntry struct {
+		plugin string
+		value  string
+	}
+	var allSecrets []secretEntry
+
 	// Render & apply each plugin in deterministic order.
 	for _, p := range ordered {
 		ctx := templateContext(spec, p, permSep, selected, serviceNames, hasOperator, hasCustomerConsole, extractKindNames(plat5Bytes))
@@ -310,6 +331,13 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 			return nil, fmt.Errorf("%s: %w", p.Manifest.Name, err)
 		}
 		ctx.Prompt = resolvedPrompts
+		for _, pr := range p.Manifest.Prompts {
+			if pr.Type == "secret" {
+				if v := resolvedPrompts[pr.Key]; len(v) >= 4 {
+					allSecrets = append(allSecrets, secretEntry{plugin: p.Manifest.Name, value: v})
+				}
+			}
+		}
 
 		// 1. Copy/render plugin files into target.
 		rawTarget := p.Manifest.DefaultTarget()
@@ -319,7 +347,10 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 			if err != nil {
 				return nil, err
 			}
-			targetDir = filepath.ToSlash(filepath.Clean(targetDir))
+			targetDir, err = validateRelPath(targetDir, true)
+			if err != nil {
+				return nil, fmt.Errorf("%s: invalid target %q: %w", p.Manifest.Name, rawTarget, err)
+			}
 		}
 		if targetDir != "" {
 			if err := collectPluginFiles(p, targetDir, ctx, extraFiles); err != nil {
@@ -402,16 +433,23 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 
 		// 5. Render and register service files (fragments.services).
 		for _, sf := range p.Manifest.Fragments.Services {
-			srcPath := filepath.Join(p.Dir, filepath.FromSlash(filepath.Clean(sf.Src)))
+			cleanSrc, err := validateRelPath(sf.Src, false)
+			if err != nil {
+				return nil, fmt.Errorf("%s: invalid service src %q: %w", p.Manifest.Name, sf.Src, err)
+			}
+			srcPath := filepath.Join(p.Dir, filepath.FromSlash(cleanSrc))
 			raw, err := os.ReadFile(srcPath)
 			if err != nil {
 				return nil, fmt.Errorf("%s: read service file %s: %w", p.Manifest.Name, sf.Src, err)
 			}
-			destRel, err := renderString(p.Manifest.Name+":services.dest", sf.Dest, ctx)
+			destRendered, err := renderString(p.Manifest.Name+":services.dest", sf.Dest, ctx)
 			if err != nil {
 				return nil, err
 			}
-			destRel = filepath.ToSlash(filepath.Clean(destRel))
+			destRel, err := validateRelPath(destRendered, false)
+			if err != nil {
+				return nil, fmt.Errorf("%s: invalid service dest %q: %w", p.Manifest.Name, sf.Dest, err)
+			}
 			if p.IsRendered(sf.Src) {
 				rendered, err := renderString(p.Manifest.Name+":"+sf.Src, string(raw), ctx)
 				if err != nil {
@@ -573,12 +611,48 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		}
 	}
 
-	// Stage 5: In-memory validation of plat5.yml + all services/*.yml and plat5.local.yml!
+	// Stage 5: In-memory validation of plat5.yml + all services/*.yml, plat5.local.yml,
+	// and global secret hygiene across every non-.env.local output file!
 	if err := validateAssembledPlat5(plat5Bytes, serviceFiles); err != nil {
 		return nil, err
 	}
 	if _, err := config.Parse(localBytes); err != nil {
 		return nil, fmt.Errorf("assembled plat5.local.yml invalid: %w", err)
+	}
+	if len(allSecrets) > 0 {
+		checkBytes := func(rel string, data []byte) error {
+			if len(data) == 0 {
+				return nil
+			}
+			s := string(data)
+			for _, sec := range allSecrets {
+				if strings.Contains(s, sec.value) {
+					return fmt.Errorf("%s: secret prompt value must not be written into %s (use fragments.env and ${VAR})", sec.plugin, rel)
+				}
+			}
+			return nil
+		}
+		for rel, data := range map[string][]byte{
+			"plat5.yml":                plat5Bytes,
+			config.FileName:            localBytes,
+			"operator.yml":             operatorBytes,
+			"docker-compose.yml":       appComposeBytes,
+			"docker-compose.infra.yml": infraComposeBytes,
+		} {
+			if err := checkBytes(rel, data); err != nil {
+				return nil, err
+			}
+		}
+		for rel, data := range serviceFiles {
+			if err := checkBytes(rel, data); err != nil {
+				return nil, err
+			}
+		}
+		for rel, op := range extraFiles {
+			if err := checkBytes(rel, op.Data); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	// Build final Plan ops.
@@ -972,6 +1046,12 @@ func renderAny(name string, v any, ctx *TemplateContext) (any, error) {
 			if err != nil {
 				return nil, err
 			}
+			// A templated map key that evaluates to empty string (e.g. optional
+			// header or conditional field like `[[if .Prompt.token]]token_env[[end]]`)
+			// is omitted cleanly.
+			if strings.Contains(k, "[[") && strings.TrimSpace(rk) == "" {
+				continue
+			}
 			rv, err := renderAny(name+"."+rk, val, ctx)
 			if err != nil {
 				return nil, err
@@ -1075,6 +1155,49 @@ func joinRel(base, rel string) string {
 		return rel
 	}
 	return filepath.ToSlash(filepath.Clean(base + "/" + rel))
+}
+
+func validateRelPath(raw string, allowDot bool) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", fmt.Errorf("path must not be empty")
+	}
+	if filepath.IsAbs(raw) || strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "\\") {
+		return "", fmt.Errorf("path must be relative")
+	}
+	clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(raw)))
+	if clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", fmt.Errorf("path escapes root directory")
+	}
+	if clean == "." && !allowDot {
+		return "", fmt.Errorf("path must name a file or subdirectory")
+	}
+	return clean, nil
+}
+
+func isWithinDir(root, target string) bool {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func promptSeparatorValue(p *plugin.Plugin) string {
+	for _, pr := range p.Manifest.Prompts {
+		if pr.Key != "separator" {
+			continue
+		}
+		val := strings.TrimSpace(p.Prompts[pr.Key])
+		if val == "" {
+			val = strings.TrimSpace(pr.Default)
+		}
+		switch val {
+		case ":", "_", ".", "-":
+			return val
+		}
+	}
+	return ""
 }
 
 func serviceOrderRank(rel string) int {

@@ -185,6 +185,58 @@ func TestThirdPartyRegistryAmbiguityError(t *testing.T) {
 	p.Close()
 }
 
+func TestTokenNotLeakedToThirdPartyAndTarDotRoot(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	// Build a tar.gz starting with a "./" root directory entry (like `tar -czf out.tar.gz .`).
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{Name: "./", Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
+		t.Fatal(err)
+	}
+	manifest := "schema: 1\nname: third-party-idp\ntype: idp\ndescription: Third party IdP\n"
+	if err := tw.WriteHeader(&tar.Header{Name: "./plat5.plugin.yml", Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(manifest))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte(manifest)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	tarBytes := buf.Bytes()
+
+	var leakedAuth string
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Hostname() == "thirdparty.example.com" {
+			leakedAuth = req.Header.Get("Authorization")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(tarBytes))}, nil
+	})}
+
+	res := &Resolver{
+		HTTPClient: client,
+		Token:      "ghp_do_not_leak_me",
+		CLIVersion: "0.18.0",
+	}
+	p, err := res.Resolve("https://thirdparty.example.com/plugin.tar.gz")
+	if err != nil {
+		t.Fatalf("Resolve(thirdparty tar.gz with ./ root): %v", err)
+	}
+	defer p.Close()
+	if leakedAuth != "" {
+		t.Fatalf("GITHUB_TOKEN leaked to third-party host: Authorization=%q", leakedAuth)
+	}
+	if p.Manifest.Name != "third-party-idp" {
+		t.Fatalf("unexpected manifest: %+v", p.Manifest)
+	}
+}
+
 func writeLocalReg(t *testing.T, dir, name, pDir string) string {
 	t.Helper()
 	if err := os.MkdirAll(pDir, 0o755); err != nil {

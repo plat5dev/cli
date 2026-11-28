@@ -124,41 +124,68 @@ entries:
         path: authorizer/custom-authzen
 
   # --- Application Services (indexed from plat5dev/templates) ---
-  - id: go-fiber-api
+  - id: go-fiber-service
     type: service
-    description: Go + Fiber reference API (project tasks and user profile)
-    tags: [go, fiber, starter]
+    description: Bare Go + Fiber domain service mounted at /<name> (use --as <name>)
+    tags: [go, fiber, starter, bare]
     versions:
       - version: 1.0.0
         cli: ">=0.18.0"
-        source: plat5dev/templates//services/go-fiber-api@master
+        source: plat5dev/templates//services/go-fiber-service@master
 
-  - id: bun-effect-api
+  - id: bun-effect-service
     type: service
-    description: Bun + Effect reference API (project tasks and user profile)
-    tags: [bun, effect, typescript, starter]
+    description: Bare Bun + Effect domain service mounted at /<name> (use --as <name>)
+    tags: [bun, effect, typescript, starter, bare]
     versions:
       - version: 1.0.0
         cli: ">=0.18.0"
-        source: plat5dev/templates//services/bun-effect-api@master
+        source: plat5dev/templates//services/bun-effect-service@master
 
-  - id: node-fastify-api
+  - id: node-fastify-service
     type: service
-    description: Node + Fastify + TypeBox reference API (project tasks and user profile)
-    tags: [node, fastify, typescript, starter]
+    description: Bare Node + Fastify domain service mounted at /<name> (use --as <name>)
+    tags: [node, fastify, typescript, starter, bare]
     versions:
       - version: 1.0.0
         cli: ">=0.18.0"
-        source: plat5dev/templates//services/node-fastify-api@master
+        source: plat5dev/templates//services/node-fastify-service@master
 
-  - id: go-topaz-api
+  - id: go-fiber-tasks-api
     type: service
-    description: Go + Fiber API with Topaz AuthZEN 1.0 ReBAC documents
-    tags: [go, fiber, topaz, rebac]
+    description: Go + Fiber tasks & profile reference API (pairs with solid-customer-console)
+    tags: [go, fiber, tasks, reference]
     versions:
       - version: 1.0.0
         cli: ">=0.18.0"
-        source: plat5dev/templates//services/go-topaz-api@master
+        source: plat5dev/templates//services/go-fiber-tasks-api@master
+
+  - id: bun-effect-tasks-api
+    type: service
+    description: Bun + Effect tasks & profile reference API (pairs with solid-customer-console)
+    tags: [bun, effect, typescript, tasks, reference]
+    versions:
+      - version: 1.0.0
+        cli: ">=0.18.0"
+        source: plat5dev/templates//services/bun-effect-tasks-api@master
+
+  - id: node-fastify-tasks-api
+    type: service
+    description: Node + Fastify tasks & profile reference API (pairs with solid-customer-console)
+    tags: [node, fastify, typescript, tasks, reference]
+    versions:
+      - version: 1.0.0
+        cli: ">=0.18.0"
+        source: plat5dev/templates//services/node-fastify-tasks-api@master
+
+  - id: go-topaz-documents-api
+    type: service
+    description: Go + Fiber documents & sharing API using Topaz Directory v3 ReBAC (AuthZEN 1.0)
+    tags: [go, fiber, topaz, documents, rebac]
+    versions:
+      - version: 1.0.0
+        cli: ">=0.18.0"
+        source: plat5dev/templates//services/go-topaz-documents-api@master
 
   # --- Consoles (indexed from plat5dev/templates) ---
   - id: solid-customer-console

@@ -676,6 +676,7 @@ otel:
 		"OPERATOR_AUTH_EMAIL_CLAIM": "email",
 		"REMOTE_OTLP_ENDPOINT":      "https://otlp.grafana.net/otlp",
 		"REMOTE_OTLP_AUTH_HEADER":   "Authorization=Basic abc",
+		"REMOTE_OTLP_HEADERS_JSON":  `{"Authorization":"Basic abc"}`,
 	} {
 		if e[k] != want {
 			t.Errorf("env %s = %q, want %q", k, e[k], want)

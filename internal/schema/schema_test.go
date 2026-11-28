@@ -300,6 +300,42 @@ func TestStaticRulesOffline(t *testing.T) {
 	}
 }
 
+func TestCrossServiceRouteCollisionDetection(t *testing.T) {
+	c := sample()
+	c["services"] = map[string]any{
+		"alpha": map[string]any{
+			"url": "http://alpha:3000",
+			"scopes": map[string]any{
+				"organization": map[string]any{
+					"routes": []any{
+						map[string]any{"path": "/items/{item_id}", "methods": map[string]any{"GET": map[string]any{"permissions": "organization:read"}}},
+					},
+				},
+			},
+		},
+		"beta": map[string]any{
+			"url": "http://beta:3000",
+			"scopes": map[string]any{
+				"organization": map[string]any{
+					"routes": []any{
+						// Different parameter name ({id} vs {item_id}) on the same shape + method must collide.
+						map[string]any{"path": "/items/{id}", "methods": map[string]any{"GET": map[string]any{"permissions": "organization:read"}}},
+						// Different method on the same path shape is allowed.
+						map[string]any{"path": "/items/{id}", "methods": map[string]any{"DELETE": map[string]any{"permissions": "organization:write"}}},
+					},
+				},
+			},
+		},
+	}
+	errs, err := ValidateConfig(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(errs) != 1 || errs[0].Path != "services.beta.scopes.organization.routes[0]" {
+		t.Fatalf("expected 1 route collision error on beta routes[0], got %v", errs)
+	}
+}
+
 // The copy tracks plat5's schema/. Checked when plat5 is checked out beside
 // the CLI, as in plat5dev.
 func TestValidateControlPlaneAuth(t *testing.T) {

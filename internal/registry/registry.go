@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -29,6 +30,10 @@ const (
 	DefaultRegistryName   = "official"
 	DefaultRegistrySource = "plat5dev/registry"
 	DefaultRef            = "master"
+
+	maxIndexBytes     = 10 << 20  // 10 MiB
+	maxArchiveBytes   = 100 << 20 // 100 MiB
+	maxExtractedBytes = 250 << 20 // 250 MiB
 )
 
 // Index is a registry's registry.yml.
@@ -250,6 +255,27 @@ func (r *Resolver) token() string {
 	return strings.TrimSpace(os.Getenv("GH_TOKEN"))
 }
 
+// shouldSendToken reports whether rawURL targets a GitHub host (or the test
+// GitHubBase override), preventing GITHUB_TOKEN/GH_TOKEN from leaking to
+// arbitrary third-party HTTP URLs.
+func (r *Resolver) shouldSendToken(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	switch host {
+	case "github.com", "raw.githubusercontent.com", "codeload.github.com", "api.github.com":
+		return true
+	}
+	if r.GitHubBase != "" {
+		if bu, err := url.Parse(r.GitHubBase); err == nil && strings.EqualFold(bu.Hostname(), host) {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *Resolver) cliVersion() string {
 	if r.CLIVersion != "" {
 		return r.CLIVersion
@@ -430,7 +456,7 @@ func (r *Resolver) fetchCachedIndex(name, rawURL string, forceRefresh bool) ([]b
 	if err != nil {
 		return nil, err
 	}
-	if tok := r.token(); tok != "" {
+	if tok := r.token(); tok != "" && r.shouldSendToken(rawURL) {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	if !forceRefresh && etagPath != "" {
@@ -458,7 +484,7 @@ func (r *Resolver) fetchCachedIndex(name, rawURL string, forceRefresh bool) ([]b
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("fetch %s: HTTP %d", rawURL, resp.StatusCode)
 	}
-	data, err := io.ReadAll(resp.Body)
+	data, err := readAllLimited(resp.Body, maxIndexBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -705,7 +731,7 @@ func (r *Resolver) fetchArchivePlugin(display, archiveURL, subdir, wantSHA256 st
 		cleanup()
 		return nil, err
 	}
-	if tok := r.token(); tok != "" {
+	if tok := r.token(); tok != "" && r.shouldSendToken(archiveURL) {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	resp, err := r.client().Do(req)
@@ -718,10 +744,10 @@ func (r *Resolver) fetchArchivePlugin(display, archiveURL, subdir, wantSHA256 st
 		cleanup()
 		return nil, fmt.Errorf("download %s: HTTP %d", display, resp.StatusCode)
 	}
-	body, err := io.ReadAll(resp.Body)
+	body, err := readAllLimited(resp.Body, maxArchiveBytes)
 	if err != nil {
 		cleanup()
-		return nil, err
+		return nil, fmt.Errorf("download %s: %w", display, err)
 	}
 	if wantSHA256 != "" {
 		sum := sha256.Sum256(body)
@@ -896,6 +922,17 @@ func selectCompatibleVersion(versions []Version, cliVer string) *Version {
 	return nil
 }
 
+func readAllLimited(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("response exceeds %d byte safety limit", limit)
+	}
+	return data, nil
+}
+
 func extractTarGz(r io.Reader, dest string) error {
 	gz, err := gzip.NewReader(r)
 	if err != nil {
@@ -903,6 +940,7 @@ func extractTarGz(r io.Reader, dest string) error {
 	}
 	defer gz.Close()
 	tr := tar.NewReader(gz)
+	var totalWritten int64
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -915,7 +953,13 @@ func extractTarGz(r io.Reader, dest string) error {
 			continue
 		}
 		name := filepath.Clean(hdr.Name)
-		if name == "." || strings.HasPrefix(name, "..") || filepath.IsAbs(name) {
+		if name == "." {
+			if hdr.Typeflag == tar.TypeDir {
+				continue
+			}
+			return fmt.Errorf("tar path escapes archive: %s", hdr.Name)
+		}
+		if strings.HasPrefix(name, "..") || filepath.IsAbs(name) {
 			return fmt.Errorf("tar path escapes archive: %s", hdr.Name)
 		}
 		target := filepath.Join(dest, name)
@@ -932,9 +976,16 @@ func extractTarGz(r io.Reader, dest string) error {
 			if err != nil {
 				return err
 			}
-			if _, err := io.Copy(out, tr); err != nil {
+			remaining := maxExtractedBytes - totalWritten
+			n, err := io.Copy(out, io.LimitReader(tr, remaining+1))
+			if err != nil {
 				_ = out.Close()
 				return err
+			}
+			totalWritten += n
+			if totalWritten > maxExtractedBytes {
+				_ = out.Close()
+				return fmt.Errorf("archive exceeds %d byte extraction limit", maxExtractedBytes)
 			}
 			if err := out.Close(); err != nil {
 				return err

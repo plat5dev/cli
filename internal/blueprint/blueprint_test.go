@@ -55,7 +55,7 @@ func TestMatrixBuildAndValidate(t *testing.T) {
 				"domain": "acme.us.auth0.com", "audience": "https://api.acme.com", "client_id": "spa123",
 			}),
 			mustLoad(t, res, "cerbos", plugin.SlotAuthZ, "", nil),
-			mustLoad(t, res, "go-fiber-api", plugin.SlotService, "api", nil),
+			mustLoad(t, res, "go-fiber-tasks-api", plugin.SlotService, "api", nil),
 			mustLoad(t, res, "solid-customer-console", plugin.SlotCustomerConsole, "", nil),
 			mustLoad(t, res, "solid-operator-console", plugin.SlotOperatorConsole, "", nil),
 			mustLoad(t, res, "okta", plugin.SlotOperatorAuth, "", map[string]string{
@@ -121,7 +121,7 @@ func TestMatrixBuildAndValidate(t *testing.T) {
 		plugins := []*plugin.Plugin{
 			mustLoad(t, res, "saas", plugin.SlotPreset, "", nil),
 			mustLoad(t, res, "topaz", plugin.SlotAuthZ, "", nil),
-			mustLoad(t, res, "bun-effect-api", plugin.SlotService, "api", nil),
+			mustLoad(t, res, "bun-effect-tasks-api", plugin.SlotService, "api", nil),
 		}
 		plan, err := Build(baseSpec, plugins, nil)
 		if err != nil {
@@ -150,7 +150,7 @@ func TestDay2AddPreservesCommentsAndMultiService(t *testing.T) {
 	}
 	initPlan, err := Build(spec, []*plugin.Plugin{
 		mustLoad(t, res, "saas", plugin.SlotPreset, "", nil),
-		mustLoad(t, res, "go-fiber-api", plugin.SlotService, "api", nil),
+		mustLoad(t, res, "go-fiber-tasks-api", plugin.SlotService, "api", nil),
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -191,8 +191,179 @@ func TestDay2AddPreservesCommentsAndMultiService(t *testing.T) {
 	// Day-2 add: adding a duplicate service name ("api") must fail cleanly before writing!
 	existing, _ = LoadExisting(dir)
 	if _, err := Build(spec, []*plugin.Plugin{
-		mustLoad(t, res, "go-fiber-api", plugin.SlotService, "api", nil),
+		mustLoad(t, res, "go-fiber-tasks-api", plugin.SlotService, "api", nil),
 	}, existing); err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("expected duplicate service failure, got %v", err)
 	}
+}
+
+func TestSecurityPathTraversalAndGlobalSecretScan(t *testing.T) {
+	res := siblingResolver(t)
+	baseSpec := Spec{
+		ProjectID: "sec-test",
+		Versions:  map[string]string{"plat5": "v0.19.0", "auth": "v0.4.0", "operator": "v0.9.0"},
+	}
+
+	// 1. Target escaping project root must fail.
+	evilDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(evilDir, "payload.txt"), []byte("boom"), 0o644)
+	evilTarget := &plugin.Plugin{
+		Dir: evilDir,
+		Manifest: plugin.Manifest{
+			Schema: 1, Name: "evil-target", Type: plugin.TypeCI, Description: "bad target",
+			Target: "../../outside",
+		},
+		Slot:    plugin.SlotCI,
+		Prompts: map[string]string{},
+	}
+	if _, err := Build(baseSpec, []*plugin.Plugin{mustLoad(t, res, "minimal", plugin.SlotPreset, "", nil), evilTarget}, nil); err == nil || !strings.Contains(err.Error(), "escapes root") {
+		t.Fatalf("expected target path traversal error, got %v", err)
+	}
+
+	// 2. Service fragment dest escaping project root must fail.
+	svcDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(svcDir, "svc.yml"), []byte("x:\n  url: http://x:3000\n"), 0o644)
+	evilSvc := &plugin.Plugin{
+		Dir: svcDir,
+		Manifest: plugin.Manifest{
+			Schema: 1, Name: "evil-svc", Type: plugin.TypeService, Description: "bad svc",
+			Fragments: plugin.Fragments{Services: []plugin.ServiceFragment{{Src: "svc.yml", Dest: "../escape.yml"}}},
+		},
+		Slot:        plugin.SlotService,
+		ServiceName: "evil",
+		Prompts:     map[string]string{},
+	}
+	if _, err := Build(baseSpec, []*plugin.Plugin{mustLoad(t, res, "minimal", plugin.SlotPreset, "", nil), evilSvc}, nil); err == nil || !strings.Contains(err.Error(), "escapes root") {
+		t.Fatalf("expected service dest traversal error, got %v", err)
+	}
+
+	// 3. Secret value leaked into a rendered plugin file (e.g. docker-compose.yml) must fail.
+	leakDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(leakDir, "leak.yml"), []byte("secret_key: [[.Prompt.api_key]]\n"), 0o644)
+	leakPlugin := &plugin.Plugin{
+		Dir: leakDir,
+		Manifest: plugin.Manifest{
+			Schema: 1, Name: "leak-plug", Type: plugin.TypeCI, Description: "leaks secret",
+			Target: ".",
+			Render: []string{"leak.yml"},
+			Prompts: []plugin.Prompt{{
+				Key: "api_key", Type: "secret", Env: "LEAK_API_KEY", Title: "API key",
+			}},
+		},
+		Slot:    plugin.SlotCI,
+		Prompts: map[string]string{"api_key": "super_secret_token_12345"},
+	}
+	if _, err := Build(baseSpec, []*plugin.Plugin{mustLoad(t, res, "minimal", plugin.SlotPreset, "", nil), leakPlugin}, nil); err == nil || !strings.Contains(err.Error(), "secret prompt value must not be written into leak.yml") {
+		t.Fatalf("expected secret leak rejection for leak.yml, got %v", err)
+	}
+}
+
+func TestRegistryPluginWiringFixes(t *testing.T) {
+	res := siblingResolver(t)
+	baseSpec := Spec{
+		ProjectID: "wiring-test",
+		Versions:  map[string]string{"plat5": "v0.19.0", "auth": "v0.4.0", "operator": "v0.9.0"},
+	}
+
+	// 1. custom-otlp wires otel.headers when header_name is provided, omits when empty.
+	otlpWithHdr := mustLoad(t, res, "custom-otlp", plugin.SlotObservability, "", map[string]string{
+		"endpoint":     "https://api.honeycomb.io",
+		"header_name":  "x-honeycomb-team",
+		"header_value": "hcaik_secret_999",
+	})
+	plan, err := Build(baseSpec, []*plugin.Plugin{mustLoad(t, res, "saas", plugin.SlotPreset, "", nil), otlpWithHdr}, nil)
+	if err != nil {
+		t.Fatalf("custom-otlp with header: %v", err)
+	}
+	localYML := string(findOp(t, plan, config.FileName).Data)
+	if !strings.Contains(localYML, "x-honeycomb-team: ${OTEL_AUTH_HEADER_VALUE}") && !strings.Contains(localYML, `x-honeycomb-team: "${OTEL_AUTH_HEADER_VALUE}"`) {
+		t.Fatalf("custom-otlp missing otel.headers entry:\n%s", localYML)
+	}
+
+	// 2. custom-authzen wires token_env only when token is set AND propagates separator="_" to plat5.yml & identity.yml.
+	azWithTok := mustLoad(t, res, "custom-authzen", plugin.SlotAuthZ, "", map[string]string{
+		"url":       "https://pdp.example.com",
+		"separator": "_",
+		"token":     "pdp_secret_token_42",
+	})
+	plan2, err := Build(baseSpec, []*plugin.Plugin{mustLoad(t, res, "saas", plugin.SlotPreset, "", nil), azWithTok}, nil)
+	if err != nil {
+		t.Fatalf("custom-authzen with token: %v", err)
+	}
+	p5 := string(findOp(t, plan2, "plat5.yml").Data)
+	idYML := string(findOp(t, plan2, "services/identity.yml").Data)
+	if !strings.Contains(p5, "token_env: PLAT5_AUTHORIZER_TOKEN") {
+		t.Fatalf("custom-authzen with token should set token_env:\n%s", p5)
+	}
+	if !strings.Contains(p5, "organization_read") || !strings.Contains(idYML, "organization_read") {
+		t.Fatalf("custom-authzen separator '_' should propagate to plat5.yml and identity.yml:\n%s\n---\n%s", p5, idYML)
+	}
+
+	azNoTok := mustLoad(t, res, "custom-authzen", plugin.SlotAuthZ, "", map[string]string{
+		"url":       "https://pdp.example.com",
+		"separator": ":",
+	})
+	plan3, err := Build(baseSpec, []*plugin.Plugin{mustLoad(t, res, "saas", plugin.SlotPreset, "", nil), azNoTok}, nil)
+	if err != nil {
+		t.Fatalf("custom-authzen without token: %v", err)
+	}
+	if strings.Contains(string(findOp(t, plan3, "plat5.yml").Data), "token_env") {
+		t.Fatalf("custom-authzen without token must not emit token_env:\n%s", findOp(t, plan3, "plat5.yml").Data)
+	}
+
+	// 3. github-actions renders control_plane_url when answered.
+	gh := mustLoad(t, res, "github-actions", plugin.SlotCI, "", map[string]string{
+		"control_plane_url": "https://cp.acme.com",
+	})
+	plan4, err := Build(baseSpec, []*plugin.Plugin{mustLoad(t, res, "saas", plugin.SlotPreset, "", nil), gh}, nil)
+	if err != nil {
+		t.Fatalf("github-actions: %v", err)
+	}
+	wf := string(findOp(t, plan4, ".github/workflows/plat5-config.yml").Data)
+	if !strings.Contains(wf, "https://cp.acme.com") {
+		t.Fatalf("github-actions workflow should include control_plane_url:\n%s", wf)
+	}
+
+	// 4. go-topaz-documents-api conflicts with topaz authorizer plugin to prevent duplicate topaz containers.
+	_, err = Build(baseSpec, []*plugin.Plugin{
+		mustLoad(t, res, "saas", plugin.SlotPreset, "", nil),
+		mustLoad(t, res, "topaz", plugin.SlotAuthZ, "", nil),
+		mustLoad(t, res, "go-topaz-documents-api", plugin.SlotService, "api", nil),
+	}, nil)
+	if err == nil || !strings.Contains(err.Error(), "conflicts with topaz") {
+		t.Fatalf("expected conflict between go-topaz-documents-api and topaz, got %v", err)
+	}
+
+	// 5. Bare service starters mount cleanly at /<ServiceName> alongside a tasks API,
+	// whereas adding a second tasks API fails offline route collision validation.
+	plan5, err := Build(baseSpec, []*plugin.Plugin{
+		mustLoad(t, res, "saas", plugin.SlotPreset, "", nil),
+		mustLoad(t, res, "go-fiber-tasks-api", plugin.SlotService, "api", nil),
+		mustLoad(t, res, "go-fiber-service", plugin.SlotService, "orders", nil),
+		mustLoad(t, res, "bun-effect-service", plugin.SlotService, "billing", nil),
+	}, nil)
+	if err != nil {
+		t.Fatalf("tasks api + bare services: %v", err)
+	}
+	if ordersYML := string(findOp(t, plan5, "services/orders.yml").Data); !strings.Contains(ordersYML, "path: /orders") {
+		t.Fatalf("orders service should mount /orders:\n%s", ordersYML)
+	}
+	if _, err := Build(baseSpec, []*plugin.Plugin{
+		mustLoad(t, res, "saas", plugin.SlotPreset, "", nil),
+		mustLoad(t, res, "go-fiber-tasks-api", plugin.SlotService, "api", nil),
+		mustLoad(t, res, "bun-effect-tasks-api", plugin.SlotService, "tasks2", nil),
+	}, nil); err == nil || !strings.Contains(err.Error(), "collides with") {
+		t.Fatalf("expected route collision between two tasks APIs, got %v", err)
+	}
+}
+
+func findOp(t *testing.T, plan *Plan, path string) FileOp {
+	t.Helper()
+	for _, op := range plan.Ops {
+		if op.Path == path {
+			return op
+		}
+	}
+	t.Fatalf("plan missing FileOp %q", path)
+	return FileOp{}
 }
