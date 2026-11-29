@@ -22,9 +22,10 @@ const (
 	stepAuth
 	stepAuthZ
 	stepServices
-	stepConsoles
 	stepOperator
+	stepOperatorAuth
 	stepOperatorAuthZ
+	stepConsoles
 	stepObservability
 	stepCIDeploy
 	stepConfirm
@@ -70,7 +71,8 @@ type Model struct {
 	services        []string
 	customerConsole string
 	operatorConsole string
-	operatorMode    string // "plat5-auth", "<external-idp>", or "none"
+	operatorEnabled bool
+	operatorAuth    string // "plat5-auth", "<external-idp>", or "none"
 	operatorAuthZ   string // "disabled" or "<authorizer>"
 	observability   string
 	ciPacks         []string
@@ -119,7 +121,8 @@ func NewModel(cat *Catalog, opts Options) Model {
 		services:        []string{"bun-effect-tasks-api"},
 		customerConsole: "solid-customer-console",
 		operatorConsole: "solid-operator-console",
-		operatorMode:    "plat5-auth",
+		operatorEnabled: true,
+		operatorAuth:    "plat5-auth",
 		operatorAuthZ:   "disabled",
 		observability:   "local-lgtm",
 	}
@@ -172,11 +175,17 @@ func (m *Model) enterStep(next stepID, pushHistory bool) {
 		if m.customerConsole != "" && m.customerConsole != "none" {
 			m.selected[m.customerConsole] = true
 		}
-		if m.operatorConsole != "" && m.operatorConsole != "none" && m.operatorMode != "none" {
+		if m.operatorEnabled && m.operatorConsole != "" && m.operatorConsole != "none" {
 			m.selected[m.operatorConsole] = true
 		}
 	case stepOperator:
-		m.selectCursor(m.operatorMode)
+		if m.operatorEnabled {
+			m.selectCursor("enabled")
+		} else {
+			m.selectCursor("none")
+		}
+	case stepOperatorAuth:
+		m.selectCursor(m.operatorAuth)
 	case stepOperatorAuthZ:
 		m.selectCursor(m.operatorAuthZ)
 	case stepObservability:
@@ -235,18 +244,27 @@ func (m Model) choicesFor(s stepID) []choice {
 	case stepPreset:
 		return fromCat(plugin.TypePreset)
 	case stepAuth:
-		return fromCat(plugin.TypeIdP)
+		out := fromCat(plugin.TypeIdP)
+		out = append(out, choice{ID: "none", Label: "none", Description: "No local Auth (configure idp: in plat5.local.yml yourself)"})
+		return out
 	case stepAuthZ:
 		return fromCat(plugin.TypeAuthorizer)
 	case stepServices:
 		return fromCat(plugin.TypeService)
 	case stepConsoles:
 		out := fromCat(plugin.TypeCustomerConsole)
-		out = append(out, fromCat(plugin.TypeOperatorConsole)...)
+		if m.operatorEnabled {
+			out = append(out, fromCat(plugin.TypeOperatorConsole)...)
+		}
 		return out
 	case stepOperator:
+		return []choice{
+			{ID: "enabled", Label: "enabled", Description: "Run the operator gateway, audit log, and optional operator console"},
+			{ID: "none", Label: "none", Description: "Disable the operator plane (--operator none)"},
+		}
+	case stepOperatorAuth:
 		out := fromCat(plugin.TypeIdP)
-		out = append(out, choice{ID: "none", Label: "none", Description: "Disable the operator gateway and operator console"})
+		out = append(out, choice{ID: "none", Label: "none", Description: "No local operator Auth (configure operator.idp: yourself)"})
 		return out
 	case stepOperatorAuthZ:
 		out := []choice{{ID: "disabled", Label: "disabled", Description: "Allow all authenticated operators in local dev"}}
@@ -416,17 +434,23 @@ func (m Model) advance(visible []choice) (tea.Model, tea.Cmd) {
 			m.authz = picked
 			m.enterStep(stepServices, true)
 		case stepOperator:
-			m.operatorMode = picked
-			if picked == "none" {
+			m.operatorEnabled = picked == "enabled"
+			if !m.operatorEnabled {
 				m.operatorConsole = "none"
 				m.operatorAuthZ = "disabled"
-				m.enterStep(stepObservability, true)
+				m.enterStep(stepConsoles, true)
 			} else {
-				m.enterStep(stepOperatorAuthZ, true)
+				if m.operatorConsole == "" {
+					m.operatorConsole = "solid-operator-console"
+				}
+				m.enterStep(stepOperatorAuth, true)
 			}
+		case stepOperatorAuth:
+			m.operatorAuth = picked
+			m.enterStep(stepOperatorAuthZ, true)
 		case stepOperatorAuthZ:
 			m.operatorAuthZ = picked
-			m.enterStep(stepObservability, true)
+			m.enterStep(stepConsoles, true)
 		case stepObservability:
 			m.observability = picked
 			m.enterStep(stepCIDeploy, true)
@@ -438,7 +462,7 @@ func (m Model) advance(visible []choice) (tea.Model, tea.Cmd) {
 	switch m.step {
 	case stepServices:
 		m.services = m.selectedOrdered(m.choices, "")
-		m.enterStep(stepConsoles, true)
+		m.enterStep(stepOperator, true)
 	case stepConsoles:
 		cust := m.selectedOrdered(m.choices, plugin.TypeCustomerConsole)
 		if len(cust) > 0 {
@@ -446,13 +470,17 @@ func (m Model) advance(visible []choice) (tea.Model, tea.Cmd) {
 		} else {
 			m.customerConsole = "none"
 		}
-		op := m.selectedOrdered(m.choices, plugin.TypeOperatorConsole)
-		if len(op) > 0 {
-			m.operatorConsole = op[0]
+		if m.operatorEnabled {
+			op := m.selectedOrdered(m.choices, plugin.TypeOperatorConsole)
+			if len(op) > 0 {
+				m.operatorConsole = op[0]
+			} else {
+				m.operatorConsole = "none"
+			}
 		} else {
 			m.operatorConsole = "none"
 		}
-		m.enterStep(stepOperator, true)
+		m.enterStep(stepObservability, true)
 	case stepCIDeploy:
 		m.ciPacks = m.selectedOrdered(m.choices, plugin.TypeCI)
 		m.deployPacks = m.selectedOrdered(m.choices, plugin.TypeDeploy)
@@ -498,13 +526,13 @@ func (m Model) Result() Result {
 	if m.customerConsole != "" && m.customerConsole != "none" {
 		slots[plugin.SlotCustomerConsole] = []string{m.customerConsole}
 	}
-	noOp := m.operatorMode == "none"
+	noOp := !m.operatorEnabled
 	if !noOp {
 		if m.operatorConsole != "" && m.operatorConsole != "none" {
 			slots[plugin.SlotOperatorConsole] = []string{m.operatorConsole}
 		}
-		if m.operatorMode != "" && m.operatorMode != "plat5-auth" {
-			slots[plugin.SlotOperatorAuth] = []string{m.operatorMode}
+		if m.operatorAuth != "" && m.operatorAuth != "plat5-auth" {
+			slots[plugin.SlotOperatorAuth] = []string{m.operatorAuth}
 		}
 		if m.operatorAuthZ != "" && m.operatorAuthZ != "disabled" {
 			slots[plugin.SlotOperatorAuthZ] = []string{m.operatorAuthZ}
@@ -633,8 +661,8 @@ func (m Model) renderStepRail() string {
 			railStep{stepAuth, "Auth"},
 			railStep{stepAuthZ, "AuthZ"},
 			railStep{stepServices, "Services"},
-			railStep{stepConsoles, "Consoles"},
 			railStep{stepOperator, "Operator"},
+			railStep{stepConsoles, "Consoles"},
 			railStep{stepObservability, "Obs"},
 			railStep{stepCIDeploy, "CI"},
 		)
@@ -644,7 +672,7 @@ func (m Model) renderStepRail() string {
 	parts := make([]string, 0, len(steps))
 	for _, s := range steps {
 		switch {
-		case s.id == m.step || (s.id == stepOperator && m.step == stepOperatorAuthZ):
+		case s.id == m.step || (s.id == stepOperator && (m.step == stepOperatorAuth || m.step == stepOperatorAuthZ)):
 			parts = append(parts, styleActive.Render("● "+s.label))
 		case s.id < m.step:
 			parts = append(parts, styleCheck.Render("✓ "+s.label))
@@ -683,7 +711,7 @@ func (m Model) renderSummary() string {
 	if m.customerConsole != "" && m.customerConsole != "none" {
 		consoles = append(consoles, "customer")
 	}
-	if m.operatorMode != "none" && m.operatorConsole != "" && m.operatorConsole != "none" {
+	if m.operatorEnabled && m.operatorConsole != "" && m.operatorConsole != "none" {
 		consoles = append(consoles, "operator")
 	}
 	if len(consoles) == 0 {
@@ -691,10 +719,10 @@ func (m Model) renderSummary() string {
 	} else {
 		row("Consoles", strings.Join(consoles, ", "))
 	}
-	if m.operatorMode == "none" {
-		row("Operator", "off")
+	if !m.operatorEnabled {
+		row("Operator", "none")
 	} else {
-		op := m.operatorMode
+		op := m.operatorAuth
 		if m.operatorAuthZ != "" && m.operatorAuthZ != "disabled" {
 			op += " + " + m.operatorAuthZ
 		}
@@ -729,7 +757,9 @@ func (m Model) stepTitle() string {
 	case stepConsoles:
 		return "Web consoles (space toggles)"
 	case stepOperator:
-		return "Operator plane authentication"
+		return "Operator plane"
+	case stepOperatorAuth:
+		return "Operator plane authentication (IdP)"
 	case stepOperatorAuthZ:
 		return "Operator plane authorization (AuthZEN 1.0)"
 	case stepObservability:

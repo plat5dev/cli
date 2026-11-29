@@ -82,9 +82,7 @@ func TestOwnerRefusesInit(t *testing.T) {
 	}
 	c := filepath.Join(filepath.Dir(filepath.Dir(b)), "c", "work")
 	t.Chdir(b)
-	initYes = true
-	defer func() { initYes = false }()
-	err := runInit(initCmd, []string{c})
+	_, err := runNewInit(t, c, "-y")
 	want := `project id "work" belongs to the project in ` + a + `, not this one in ` + c +
 		`: the stack and the app (compose projects plat5-work and work, their volumes) and the state are that project's.
 Give this project its own id:

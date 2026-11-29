@@ -23,8 +23,10 @@ var rootCmd = &cobra.Command{
 	Short: "Run Plat5 locally, and manage a deployment's config",
 	Long: `Run Plat5 locally, and manage a deployment's config.
 
-  plat5 init my-app      create a project: plat5.yml, services/, plat5.local.yml
+  plat5 init my-app      create a project from composable plugins or recipes
   cd my-app
+  plat5 add <plugin>     add a service, IdP, authorizer, observability, CI, or deploy plugin
+  plat5 registry search  browse available plugins across registries
   plat5 start            run Plat5, its modules, and your app in Docker
   plat5 status           links, logins, and keys
   plat5 stop
@@ -65,7 +67,7 @@ func init() {
 	rootCmd.Version = cliVersion()
 	config.CLIVersion = cliVersion()
 	rootCmd.SetVersionTemplate("plat5 {{.Version}}\n")
-	rootCmd.AddCommand(initCmd, newAddCmd(), newRegistryCmd(), startCmd, stopCmd, resetCmd, statusCmd, logsCmd, doctorCmd, validateCmd, planCmd, applyCmd, routesCmd, configCmd, loginCmd, logoutCmd, whoamiCmd, versionCmd)
+	rootCmd.AddCommand(newInitCmd(), newAddCmd(), newRegistryCmd(), startCmd, stopCmd, resetCmd, statusCmd, logsCmd, doctorCmd, validateCmd, planCmd, applyCmd, routesCmd, configCmd, loginCmd, logoutCmd, whoamiCmd, versionCmd)
 }
 
 func loadConfig() (config.Resolved, error) {

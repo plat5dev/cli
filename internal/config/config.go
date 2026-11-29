@@ -199,6 +199,9 @@ type GatewayBlock struct {
 type OperatorBlock struct {
 	// Config is the operator gateway's config file, its CONFIG_FILE (operator.yml).
 	Config string `yaml:"config"`
+	// Auth controls whether local operator-auth runs (nil defaults to true when
+	// operator.idp is unset; false requires operator.idp before plat5 start).
+	Auth *bool `yaml:"auth"`
 	// Console is the operator console: its compose file, which app.compose
 	// includes and plat5 start runs only with the module, and its browser origin,
 	// allowed to sign in with the operator IdP and to call the operator gateway.
@@ -329,6 +332,9 @@ type Resolved struct {
 	OperatorWeb     string
 	// OperatorExtraOrigins is operator.origins: more origins the operator side allows.
 	OperatorExtraOrigins []string
+	// OperatorLocalAuth reports whether local operator-auth is enabled (true unless
+	// operator.auth is false or operator.idp configures an external IdP).
+	OperatorLocalAuth bool
 	// OperatorIdP is the external operator IdP when configured (disables operator-auth).
 	OperatorIdP OperatorIdPBlock
 
@@ -474,8 +480,16 @@ func Resolve(f *File, path string, o Overrides) (Resolved, error) {
 		return Resolved{}, err
 	}
 	r.OperatorExtraOrigins = trimOrigins(opOrigins)
+	r.OperatorLocalAuth = true
+	if f.Operator.Auth != nil {
+		r.OperatorLocalAuth = *f.Operator.Auth
+	}
 
 	if f.Operator.IdP.AnySet() {
+		if f.Operator.Auth != nil && *f.Operator.Auth {
+			return Resolved{}, fmt.Errorf("operator.idp: is for an external IdP; turn operator.auth off to use it")
+		}
+		r.OperatorLocalAuth = false
 		iss, err := expandValue("operator.idp.issuer", strings.TrimSpace(f.Operator.IdP.Issuer), r.Env)
 		if err != nil {
 			return Resolved{}, err
@@ -509,6 +523,8 @@ func Resolve(f *File, path string, o Overrides) (Resolved, error) {
 			OperatorIDClaim:    firstNonEmpty(strings.TrimSpace(f.Operator.IdP.OperatorIDClaim), DefaultOperatorIDClaim),
 			OperatorEmailClaim: firstNonEmpty(strings.TrimSpace(f.Operator.IdP.OperatorEmailClaim), DefaultOperatorEmailClaim),
 		}
+	} else if r.Modules[ModuleOperator] && !r.OperatorLocalAuth {
+		return Resolved{}, fmt.Errorf("operator.auth is off: set operator.idp.issuer, operator.idp.jwks_uri, and operator.idp.audiences to your IdP")
 	}
 
 	r.InfraCompose = resolveAgainst(dir, strings.TrimSpace(f.Infra.Compose))
@@ -690,10 +706,11 @@ func Resolve(f *File, path string, o Overrides) (Resolved, error) {
 }
 
 // NeededVersions is the image pins the enabled modules need. The local operator
-// IdP is Plat5 Auth at the auth pin, unless operator.idp points at an external IdP.
+// IdP is Plat5 Auth at the auth pin, unless operator.auth is off or operator.idp
+// points at an external IdP.
 func (r Resolved) NeededVersions() []string {
 	need := []string{VersionPlat5}
-	if r.Modules[ModuleAuth] || (r.Modules[ModuleOperator] && !r.OperatorIdP.AnySet()) {
+	if r.Modules[ModuleAuth] || (r.Modules[ModuleOperator] && r.OperatorLocalAuth && !r.OperatorIdP.AnySet()) {
 		need = append(need, VersionAuth)
 	}
 	if r.Modules[ModuleOperator] {

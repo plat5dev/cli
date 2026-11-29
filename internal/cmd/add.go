@@ -152,99 +152,134 @@ func findProjectDir(start string) string {
 }
 
 func applyPromptFlags(plugins []*plugin.Plugin, pairs []string) error {
-	byName := map[string]*plugin.Plugin{}
+	bySlot := map[string]*plugin.Plugin{}
+	byService := map[string]*plugin.Plugin{}
+	byName := map[string][]*plugin.Plugin{}
 	for _, p := range plugins {
-		byName[p.Manifest.Name] = p
+		if p.Slot != "" && p.Slot != plugin.SlotService && p.Slot != plugin.SlotCI && p.Slot != plugin.SlotDeploy {
+			bySlot[p.Slot] = p
+		}
+		if p.Slot == plugin.SlotService && p.ServiceName != "" {
+			byService[p.ServiceName] = p
+		}
+		byName[p.Manifest.Name] = append(byName[p.Manifest.Name], p)
 	}
 	for _, raw := range pairs {
 		k, v, ok := strings.Cut(raw, "=")
 		if !ok {
-			return fmt.Errorf("--set %q: want key=value or plugin.key=value", raw)
+			return fmt.Errorf("--set %q: want key=value, plugin.key=value, or slot.key=value", raw)
 		}
-		if pName, pKey, hasDot := strings.Cut(k, "."); hasDot {
-			p, ok := byName[pName]
-			if !ok {
-				return fmt.Errorf("--set %q: plugin %q is not selected", raw, pName)
+		if prefix, pKey, hasDot := strings.Cut(k, "."); hasDot {
+			if p, ok := bySlot[prefix]; ok {
+				p.Prompts[pKey] = v
+				continue
 			}
-			p.Prompts[pKey] = v
+			if p, ok := byService[prefix]; ok {
+				p.Prompts[pKey] = v
+				continue
+			}
+			matches := byName[prefix]
+			switch len(matches) {
+			case 0:
+				return fmt.Errorf("--set %q: plugin or slot %q is not selected", raw, prefix)
+			case 1:
+				matches[0].Prompts[pKey] = v
+			default:
+				var hints []string
+				for _, m := range matches {
+					if m.Slot == plugin.SlotService && m.ServiceName != "" {
+						hints = append(hints, m.ServiceName+"."+pKey)
+					} else {
+						hints = append(hints, m.Slot+"."+pKey)
+					}
+				}
+				return fmt.Errorf("--set %q: %q is selected multiple times; disambiguate with %s", raw, prefix, strings.Join(hints, " or "))
+			}
 			continue
 		}
 		if len(plugins) == 1 {
 			plugins[0].Prompts[k] = v
 			continue
 		}
-		return fmt.Errorf("--set %q: qualify with <plugin>.%s=<value> when multiple plugins are selected", raw, k)
+		return fmt.Errorf("--set %q: qualify with <plugin>.%s=<value> or <slot>.%s=<value> when multiple plugins are selected", raw, k, k)
 	}
 	return nil
 }
 
 func collectMissingPrompts(plugins []*plugin.Plugin) error {
 	for _, p := range plugins {
-		var fields []huh.Field
 		for _, pr := range p.Manifest.Prompts {
+			if !plugin.EvalWhen(pr.When, p.Prompts) {
+				continue
+			}
 			if _, already := p.Prompts[pr.Key]; already {
 				continue
 			}
 			key := pr.Key
-			val := pr.Default
-			if strings.Contains(val, "[[") {
-				val = ""
+			def := pr.Default
+			if strings.Contains(def, "[[") {
+				def = ""
 			}
-			valPtr := new(string)
-			*valPtr = val
-			p.Prompts[key] = val
 
+			if pr.Type == "confirm" {
+				bVal := strings.EqualFold(def, "true") || def == "1" || strings.EqualFold(def, "yes")
+				f := huh.NewConfirm().
+					Title(pr.Title).
+					Description(pr.Help).
+					Value(&bVal)
+				if err := runForm([]huh.Field{f}); err != nil {
+					return err
+				}
+				if bVal {
+					p.Prompts[key] = "true"
+				} else {
+					p.Prompts[key] = "false"
+				}
+				continue
+			}
+
+			val := def
+			validateFn := func(s string) error {
+				s = strings.TrimSpace(s)
+				if s == "" && pr.IsRequired() {
+					return fmt.Errorf("%s is required", pr.Title)
+				}
+				return plugin.ValidatePromptValue(pr.Validate, s)
+			}
+
+			var f huh.Field
 			switch pr.Type {
 			case "select":
 				opts := make([]huh.Option[string], 0, len(pr.Options))
 				for _, o := range pr.Options {
 					opts = append(opts, huh.NewOption(o.Label, o.Value))
 				}
-				fields = append(fields, huh.NewSelect[string]().
+				f = huh.NewSelect[string]().
 					Title(pr.Title).
 					Description(pr.Help).
 					Options(opts...).
-					Value(valPtr))
+					Validate(validateFn).
+					Value(&val)
 			case "secret":
-				fields = append(fields, huh.NewInput().
+				f = huh.NewInput().
 					Title(pr.Title).
 					Description(pr.Help).
 					EchoMode(huh.EchoModePassword).
-					Value(valPtr))
+					Validate(validateFn).
+					Value(&val)
 			default:
-				fields = append(fields, huh.NewInput().
+				f = huh.NewInput().
 					Title(pr.Title).
 					Description(pr.Help).
 					Placeholder(pr.Placeholder).
-					Value(valPtr))
+					Validate(validateFn).
+					Value(&val)
 			}
-			// Capture pointer for post-form assignment.
-			prCopy := pr
-			fields[len(fields)-1] = wrapFieldSave(fields[len(fields)-1], p, prCopy.Key, valPtr)
-		}
-		if len(fields) > 0 {
-			if err := runForm(fields); err != nil {
+			if err := runForm([]huh.Field{f}); err != nil {
 				return err
 			}
+			p.Prompts[key] = strings.TrimSpace(val)
 		}
 	}
 	return nil
-}
-
-func wrapFieldSave(f huh.Field, p *plugin.Plugin, key string, valPtr *string) huh.Field {
-	// huh updates *valPtr during Run(); validate hook copies the final value into p.Prompts.
-	switch field := f.(type) {
-	case *huh.Input:
-		return field.Validate(func(s string) error {
-			p.Prompts[key] = s
-			return nil
-		})
-	case *huh.Select[string]:
-		return field.Validate(func(s string) error {
-			p.Prompts[key] = s
-			return nil
-		})
-	default:
-		return f
-	}
 }

@@ -47,12 +47,48 @@ func (f *fakeControlPlane) server(t *testing.T) *controlplane.Client {
 }
 
 func initDir(t *testing.T) string {
+	t.Helper()
 	dir := t.TempDir()
-	captureStdout(t, func() {
-		if err := writeInitFiles(dir); err != nil {
-			t.Fatal(err)
-		}
-	})
+	if err := os.MkdirAll(filepath.Join(dir, "services"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plat5 := `kinds:
+  organization:
+    path: /orgs/{organization}
+    list_permission: organization:read
+roles:
+  admin:
+    permissions: ["*"]
+    bindable_at: [organization]
+creator_role: admin
+services:
+  - services/identity.yml
+  - services/audit.yml
+`
+	idSvc := `identity:
+  url: http://identity:3000
+  routes:
+    - method: GET
+      path: /orgs
+      auth: authenticated
+`
+	auditSvc := `audit:
+  url: http://audit:3002
+  routes:
+    - method: GET
+      path: /orgs/{organization}/audit
+      kind: organization
+      permission: organization:read
+`
+	if err := os.WriteFile(filepath.Join(dir, "plat5.yml"), []byte(plat5), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "services", "identity.yml"), []byte(idSvc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "services", "audit.yml"), []byte(auditSvc), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	return filepath.Join(dir, "plat5.yml")
 }
 

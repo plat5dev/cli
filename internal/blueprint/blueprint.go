@@ -41,11 +41,14 @@ authorizer:
 
 // Spec describes a project to build or extend.
 type Spec struct {
-	ProjectID   string
-	SecretBrand string
-	NoOperator  bool
-	Versions    map[string]string
-	Sources     map[string]string
+	ProjectID       string
+	SecretBrand     string
+	NoAuth          bool
+	NoObservability bool
+	NoOperator      bool
+	NoOperatorAuth  bool
+	Versions        map[string]string
+	Sources         map[string]string
 	// SelectedRefs records original CLI references by slot for reproducing the command.
 	SelectedRefs map[string][]string
 }
@@ -492,6 +495,10 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 			if err != nil {
 				return nil, err
 			}
+			// Omit optional templated env entries whose prompt resolved to empty.
+			if strings.Contains(e.Value, "[[") && strings.TrimSpace(val) == "" {
+				continue
+			}
 			envEntries = append(envEntries, plugin.EnvEntry{
 				Name:    e.Name,
 				Value:   val,
@@ -593,6 +600,9 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 	}
 	if hasOperator {
 		opMap := map[string]any{"config": "./operator.yml"}
+		if spec.NoOperatorAuth {
+			opMap["auth"] = false
+		}
 		if operatorConsoleC != "" {
 			opMap["console"] = map[string]any{
 				"compose": "./" + operatorConsoleC,
@@ -791,8 +801,8 @@ func baseLocalYML(spec Spec, hasOperator bool) []byte {
 		}
 	}
 	b.WriteString("modules:\n")
-	b.WriteString("  auth: true\n")
-	b.WriteString("  observability: true\n")
+	fmt.Fprintf(&b, "  auth: %t\n", !spec.NoAuth)
+	fmt.Fprintf(&b, "  observability: %t\n", !spec.NoObservability)
 	fmt.Fprintf(&b, "  operator: %t\n", hasOperator)
 	return []byte(b.String())
 }
@@ -895,6 +905,10 @@ func resolvePrompts(p *plugin.Plugin, ctx *TemplateContext) (map[string]string, 
 	out := map[string]string{}
 	ctx.Prompt = out
 	for _, pr := range p.Manifest.Prompts {
+		if !plugin.EvalWhen(pr.When, out) {
+			out[pr.Key] = ""
+			continue
+		}
 		val := strings.TrimSpace(p.Prompts[pr.Key])
 		if val == "" && pr.Default != "" {
 			rendered, err := renderString(p.Manifest.Name+":prompt."+pr.Key, pr.Default, ctx)
@@ -905,6 +919,9 @@ func resolvePrompts(p *plugin.Plugin, ctx *TemplateContext) (map[string]string, 
 		}
 		if val == "" && pr.IsRequired() {
 			return nil, fmt.Errorf("missing required prompt %s.%s (%s); pass --set %s.%s=<value>", p.Manifest.Name, pr.Key, pr.Title, p.Manifest.Name, pr.Key)
+		}
+		if err := plugin.ValidatePromptValue(pr.Validate, val); err != nil {
+			return nil, fmt.Errorf("prompt %s.%s: %w", p.Manifest.Name, pr.Key, err)
 		}
 		out[pr.Key] = val
 	}
@@ -1248,15 +1265,29 @@ func formatReproduceCmd(spec Spec) string {
 		{plugin.SlotCI, "--ci"},
 		{plugin.SlotDeploy, "--deploy"},
 	}
+	hasSlot := func(slot string) bool {
+		return len(spec.SelectedRefs[slot]) > 0
+	}
 	for _, sf := range slotFlags {
+		if spec.NoOperator && (sf.slot == plugin.SlotOperatorConsole || sf.slot == plugin.SlotOperatorAuth || sf.slot == plugin.SlotOperatorAuthZ) {
+			continue
+		}
 		for _, ref := range spec.SelectedRefs[sf.slot] {
 			if ref != "" {
 				parts = append(parts, sf.flag, ref)
 			}
 		}
 	}
+	if spec.NoAuth && !hasSlot(plugin.SlotAuth) {
+		parts = append(parts, "--auth", "none")
+	}
 	if spec.NoOperator {
-		parts = append(parts, "--no-operator")
+		parts = append(parts, "--operator", "none")
+	} else if spec.NoOperatorAuth && !hasSlot(plugin.SlotOperatorAuth) {
+		parts = append(parts, "--operator-auth", "none")
+	}
+	if spec.NoObservability && !hasSlot(plugin.SlotObservability) {
+		parts = append(parts, "--observability", "none")
 	}
 	return strings.Join(parts, " ")
 }

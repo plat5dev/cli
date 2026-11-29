@@ -8,107 +8,39 @@ import (
 	"testing"
 
 	"github.com/plat5dev/cli/internal/config"
-	"github.com/plat5dev/cli/internal/plat5yml"
+	"github.com/plat5dev/cli/internal/plugin"
+	"github.com/plat5dev/cli/internal/state"
 )
 
-func allModules() map[string]bool {
-	return map[string]bool{config.ModuleAuth: true, config.ModuleObservability: true, config.ModuleOperator: true}
-}
-
-var pins = map[string]string{"plat5": "v0.9.0", "auth": "v0.2.2", "operator": "v0.5.0"}
-
-// What init writes is what start reads.
-func TestRenderedDevYMLResolves(t *testing.T) {
-	for name, ch := range map[string]initChoices{
-		"default":   {modules: allModules(), sources: map[string]string{}},
-		"from-src":  {modules: allModules(), sources: map[string]string{"plat5": "/src/plat5"}},
-		"fewer-mod": {modules: map[string]bool{config.ModuleAuth: true}, sources: map[string]string{}},
-		"op-src":    {modules: allModules(), sources: map[string]string{"operator": "/src/operator"}},
-	} {
-		yml := renderDevYML("demo", ch, pins, nil)
-		f, err := config.Parse([]byte(yml))
-		if err != nil {
-			t.Fatalf("%s: %v\n%s", name, err, yml)
-		}
-		r, err := config.Resolve(f, "/proj/"+config.FileName, config.Overrides{})
-		if err != nil {
-			t.Fatalf("%s: %v\n%s", name, err, yml)
-		}
-		if r.ProjectID != "demo" || r.ConfigPath != filepath.Clean("/proj/plat5.yml") {
-			t.Fatalf("%s: %+v", name, r)
-		}
-		if ch.modules[config.ModuleObservability] != r.Modules[config.ModuleObservability] || ch.modules[config.ModuleOperator] != r.Modules[config.ModuleOperator] {
-			t.Fatalf("%s: modules %v", name, r.Modules)
-		}
-		wantConfig := ""
-		if ch.modules[config.ModuleOperator] {
-			wantConfig = filepath.Clean("/proj/operator.yml")
-		}
-		if r.OperatorConfig != wantConfig || r.OperatorConsole != "" {
-			t.Fatalf("%s: operator: %q %q (want %q)", name, r.OperatorConfig, r.OperatorConsole, wantConfig)
-		}
-		if !strings.Contains(yml, `cli: ">=`+config.SchemaVersion+`"`) {
-			t.Fatalf("%s: cli floor:\n%s", name, yml)
-		}
-	}
-}
-
-func TestRenderedDevYMLWithoutAuthSaysWhy(t *testing.T) {
-	yml := renderDevYML("demo", initChoices{modules: map[string]bool{}, sources: map[string]string{}}, pins, nil)
-	if !strings.Contains(yml, "plat5 start needs idp:") {
-		t.Fatalf("no hint:\n%s", yml)
-	}
-}
-
-// --template none writes a config that passes the schema, with one kind,
-// organization, and identity's and audit's service files listed, and keeps
-// files that are there.
-func TestInitFilesValidate(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "services"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	mine := []byte("# mine\naudit: {url: \"http://audit:3002\"}\n")
-	if err := os.WriteFile(filepath.Join(dir, "services", "audit.yml"), mine, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	captureStdout(t, func() {
-		if err := writeInitFiles(dir); err != nil {
-			t.Fatal(err)
-		}
-	})
-	if got, _ := os.ReadFile(filepath.Join(dir, "services", "audit.yml")); string(got) != string(mine) {
-		t.Fatalf("an existing service file was replaced:\n%s", got)
-	}
-	_ = os.Remove(filepath.Join(dir, "services", "audit.yml"))
-	captureStdout(t, func() { _ = writeInitFiles(dir) })
-
-	cfg, err := plat5yml.Load(filepath.Join(dir, "plat5.yml"))
+func siblingRoot(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
-	problems, err := cfg.Validate()
-	if err != nil || len(problems) > 0 {
-		t.Fatalf("%v %v", problems, err)
+	if _, err := os.Stat(filepath.Join(root, "registry", "registry.yml")); err != nil {
+		t.Skip("no sibling registry checkout")
 	}
-	kinds, _ := cfg.Flat["kinds"].(map[string]any)
-	if len(kinds) != 1 || kinds["organization"] == nil {
-		t.Fatalf("kinds: %v", kinds)
-	}
-	if cfg.Files["identity"] != "services/identity.yml" || cfg.Files["audit"] != "services/audit.yml" {
-		t.Fatalf("services: %v", cfg.Files)
-	}
-	if got := rootKinds(cfg.Flat); len(got) != 1 || got[0].Kind != "organization" {
-		t.Fatalf("root kinds: %+v", got)
-	}
+	return root
+}
+
+func runNewInit(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	cmd := newInitCmd()
+	cmd.SetArgs(args)
+	var err error
+	out := captureStdout(t, func() {
+		err = cmd.Execute()
+	})
+	return out, err
 }
 
 func TestParsePairs(t *testing.T) {
 	out := map[string]string{}
-	if err := parsePairs("--version", []string{"plat5=v0.9.0"}, config.Sources, out); err != nil || out["plat5"] != "v0.9.0" {
+	if err := parsePairs("--version", []string{"plat5=v0.19.0"}, config.Sources, out); err != nil || out["plat5"] != "v0.19.0" {
 		t.Fatalf("%v %v", out, err)
 	}
-	if err := parsePairs("--version", []string{"operator=v0.5.0"}, config.Sources, out); err != nil || out["operator"] != "v0.5.0" {
+	if err := parsePairs("--version", []string{"operator=v0.9.0"}, config.Sources, out); err != nil || out["operator"] != "v0.9.0" {
 		t.Fatalf("%v %v", out, err)
 	}
 	if err := parsePairs("--version", []string{"billing=v1"}, config.Sources, out); err == nil {
@@ -116,6 +48,191 @@ func TestParsePairs(t *testing.T) {
 	}
 	if err := parsePairs("--version", []string{"plat5"}, config.Sources, out); err == nil {
 		t.Fatal("missing value")
+	}
+}
+
+func TestInitNoneSlotSemantics(t *testing.T) {
+	root := siblingRoot(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+
+	t.Run("all-none-planes", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "bare-none")
+		out, err := runNewInit(t,
+			dir,
+			"--registry", filepath.Join(root, "registry"),
+			"--version", "plat5=v0.19.0",
+			"--preset", "minimal",
+			"--auth", "none",
+			"--operator", "none",
+			"--observability", "none",
+			"-y",
+		)
+		if err != nil {
+			t.Fatalf("init failed: %v\n%s", err, out)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "operator.yml")); !os.IsNotExist(err) {
+			t.Fatal("--operator none should not write operator.yml")
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, config.FileName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := config.Parse(raw)
+		if err != nil {
+			t.Fatalf("parse local yml: %v\n%s", err, raw)
+		}
+		if f.Modules[config.ModuleAuth] || f.Modules[config.ModuleObservability] || f.Modules[config.ModuleOperator] {
+			t.Fatalf("expected all three modules false, got %+v\n%s", f.Modules, raw)
+		}
+		if f.Versions[config.VersionAuth] != "" || f.Versions[config.VersionOperator] != "" {
+			t.Fatalf("unused auth/operator versions should not be fetched: %+v", f.Versions)
+		}
+		for _, want := range []string{"--auth none", "--operator none", "--observability none"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("reproduce output missing %q:\n%s", want, out)
+			}
+		}
+		// Resolve should fail cleanly telling user to configure idp:
+		if _, err := config.Resolve(f, filepath.Join(dir, config.FileName), config.Overrides{}); err == nil || !strings.Contains(err.Error(), "modules.auth is off") {
+			t.Fatalf("expected modules.auth is off error on Resolve, got %v", err)
+		}
+	})
+
+	t.Run("operator-enabled-with-operator-auth-none", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "op-no-auth")
+		out, err := runNewInit(t,
+			dir,
+			"--registry", filepath.Join(root, "registry"),
+			"--version", "plat5=v0.19.0",
+			"--version", "auth=v0.4.2",
+			"--version", "operator=v0.9.0",
+			"--preset", "minimal",
+			"--operator-auth", "none",
+			"-y",
+		)
+		if err != nil {
+			t.Fatalf("init failed: %v\n%s", err, out)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "operator.yml")); err != nil {
+			t.Fatalf("--operator-auth none should still write operator.yml: %v", err)
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, config.FileName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := config.Parse(raw)
+		if err != nil {
+			t.Fatalf("parse local yml: %v\n%s", err, raw)
+		}
+		if !f.Modules[config.ModuleOperator] {
+			t.Fatalf("expected modules.operator=true:\n%s", raw)
+		}
+		if f.Operator.Auth == nil || *f.Operator.Auth {
+			t.Fatalf("expected operator.auth=false:\n%s", raw)
+		}
+		if !strings.Contains(out, "--operator-auth none") || strings.Contains(out, "--operator none") {
+			t.Errorf("unexpected reproduce output:\n%s", out)
+		}
+		// Resolve should fail cleanly telling user to configure operator.idp:
+		if _, err := config.Resolve(f, filepath.Join(dir, config.FileName), config.Overrides{}); err == nil || !strings.Contains(err.Error(), "operator.auth is off") {
+			t.Fatalf("expected operator.auth is off error on Resolve, got %v", err)
+		}
+	})
+
+	t.Run("operator-none-conflicts-with-operator-auth", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "conflict")
+		_, err := runNewInit(t,
+			dir,
+			"--registry", filepath.Join(root, "registry"),
+			"--operator", "none",
+			"--operator-auth", "okta",
+			"-y",
+		)
+		if err == nil || !strings.Contains(err.Error(), "--operator none cannot be combined with --operator-auth") {
+			t.Fatalf("expected conflict error, got %v", err)
+		}
+	})
+}
+
+func TestInitSourcesAndOwnerGuard(t *testing.T) {
+	root := siblingRoot(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+
+	missing := filepath.Join(t.TempDir(), "nope")
+	if _, err := runNewInit(t, filepath.Join(t.TempDir(), "x"), "--sources", missing, "-y"); err == nil || !strings.Contains(err.Error(), "--sources "+missing+": no directory at") {
+		t.Fatalf("want --sources error, got %v", err)
+	}
+
+	// Owner guard test.
+	a, b := ownerProjects(t)
+	if err := state.Save(state.State{ProjectID: "scratch", Owner: a}); err != nil {
+		t.Fatal(err)
+	}
+	fresh := filepath.Join(filepath.Dir(filepath.Dir(b)), "c", "work")
+	_, err := runNewInit(t, fresh, "--project-id", "scratch", "--registry", filepath.Join(root, "registry"), "--version", "plat5=v0.19.0", "--auth", "none", "--operator", "none", "-y")
+	if err == nil || !strings.Contains(err.Error(), `project id "scratch" belongs to the project in `+a) {
+		t.Fatalf("expected owner guard error, got %v", err)
+	}
+	if _, err := os.Stat(fresh); !os.IsNotExist(err) {
+		t.Errorf("init created %s despite owner guard", fresh)
+	}
+}
+
+func TestApplyPromptFlagsSlotDisambiguation(t *testing.T) {
+	p1 := &plugin.Plugin{
+		Manifest: plugin.Manifest{Name: "okta"},
+		Slot:     plugin.SlotAuth,
+		Prompts:  map[string]string{},
+	}
+	p2 := &plugin.Plugin{
+		Manifest: plugin.Manifest{Name: "okta"},
+		Slot:     plugin.SlotOperatorAuth,
+		Prompts:  map[string]string{},
+	}
+
+	// Ambiguous plugin name errors cleanly with slot hints.
+	if err := applyPromptFlags([]*plugin.Plugin{p1, p2}, []string{"okta.domain=a.okta.com"}); err == nil || !strings.Contains(err.Error(), "auth.domain") || !strings.Contains(err.Error(), "operator-auth.domain") {
+		t.Fatalf("expected ambiguity error, got %v", err)
+	}
+
+	// Slot-qualified keys disambiguate cleanly.
+	if err := applyPromptFlags([]*plugin.Plugin{p1, p2}, []string{"auth.domain=cust.okta.com", "operator-auth.domain=corp.okta.com"}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if p1.Prompts["domain"] != "cust.okta.com" || p2.Prompts["domain"] != "corp.okta.com" {
+		t.Fatalf("got p1=%v p2=%v", p1.Prompts, p2.Prompts)
+	}
+}
+
+func TestPromptValidationAndWhen(t *testing.T) {
+	if err := plugin.ValidatePromptValue("http_url", "https://pdp.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := plugin.ValidatePromptValue("http_url", "not-a-url"); err == nil {
+		t.Fatal("expected http_url failure")
+	}
+	if err := plugin.ValidatePromptValue("hostname", "acme.us.auth0.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := plugin.ValidatePromptValue("hostname", "https://acme.us.auth0.com"); err == nil {
+		t.Fatal("expected hostname failure on scheme")
+	}
+	if err := plugin.ValidatePromptValue("email", "ops@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := plugin.ValidatePromptValue("email", "not-email"); err == nil {
+		t.Fatal("expected email failure")
+	}
+
+	if plugin.EvalWhen("header_name != ", map[string]string{"header_name": ""}) {
+		t.Fatal("expected false when header_name is empty")
+	}
+	if !plugin.EvalWhen("header_name != ", map[string]string{"header_name": "Authorization"}) {
+		t.Fatal("expected true when header_name is set")
 	}
 }
 

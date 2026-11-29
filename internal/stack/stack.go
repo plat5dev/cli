@@ -70,9 +70,9 @@ func New(cfg config.Resolved, exclude []string) (*Stack, error) {
 func (s *Stack) Has(module string) bool { return contains(s.Modules, module) }
 
 // HasLocalOperatorAuth reports whether the stack runs the embedded operator-auth
-// container (false when operator is off or operator.idp configures an external IdP).
+// container (false when operator is off, operator.auth is false, or operator.idp configures an external IdP).
 func (s *Stack) HasLocalOperatorAuth() bool {
-	return s.Has(config.ModuleOperator) && !s.Config.OperatorIdP.AnySet()
+	return s.Has(config.ModuleOperator) && s.Config.OperatorLocalAuth && !s.Config.OperatorIdP.AnySet()
 }
 
 // HasLocalLGTM reports whether the stack runs the embedded Grafana/LGTM container
@@ -350,9 +350,6 @@ func (s *Stack) Env() []string {
 	// Remote OTLP endpoint and headers for alloy-only mode.
 	if s.Has(config.ModuleObservability) && c.ObservabilityMode == config.ObservabilityAlloyOnly {
 		env["REMOTE_OTLP_ENDPOINT"] = c.OtelEndpoint
-		if hdrs := c.OtelHeadersEnv(); hdrs != "" {
-			env["REMOTE_OTLP_AUTH_HEADER"] = hdrs
-		}
 		remoteHeaders := map[string]string{}
 		for k, v := range c.OtelHeaders {
 			remoteHeaders[k] = v
@@ -443,6 +440,7 @@ func (s *Stack) AppEnv() []string {
 		"PLAT5_OPERATOR_URL":       c.URL(ports.Operator),
 		"PLAT5_OPERATOR_AUTH_URL":  c.URL(ports.OperatorAuth),
 		"PLAT5_OPERATOR_CLIENT_ID": config.OperatorClient,
+		"PLAT5_OPERATOR_AUDIENCE":  "",
 	} {
 		env[k] = v
 	}
@@ -457,6 +455,9 @@ func (s *Stack) AppEnv() []string {
 	if c.OperatorIdP.AnySet() {
 		env["PLAT5_OPERATOR_AUTH_URL"] = c.OperatorIdP.Issuer
 		env["PLAT5_OPERATOR_CLIENT_ID"] = c.OperatorIdP.ClientID
+		env["PLAT5_OPERATOR_AUDIENCE"] = firstNonWildcard(c.OperatorIdP.Audiences)
+	} else if !s.HasLocalOperatorAuth() {
+		env["PLAT5_OPERATOR_AUTH_URL"] = ""
 	}
 	if c.Gateway.UpstreamSigning {
 		if _, pub, err := s.ensureSigningKey(); err == nil {

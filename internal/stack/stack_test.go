@@ -675,7 +675,6 @@ otel:
 		"OPERATOR_AUTH_ID_CLAIM":    "sub",
 		"OPERATOR_AUTH_EMAIL_CLAIM": "email",
 		"REMOTE_OTLP_ENDPOINT":      "https://otlp.grafana.net/otlp",
-		"REMOTE_OTLP_AUTH_HEADER":   "Authorization=Basic abc",
 		"REMOTE_OTLP_HEADERS_JSON":  `{"Authorization":"Basic abc"}`,
 	} {
 		if e[k] != want {
@@ -694,6 +693,7 @@ otel:
 		"PLAT5_AUTH_SUBJECT_CLAIM": "sub",
 		"PLAT5_OPERATOR_AUTH_URL":  "https://acme.okta.com/oauth2/default",
 		"PLAT5_OPERATOR_CLIENT_ID": "op-client",
+		"PLAT5_OPERATOR_AUDIENCE":  "plat5-operator",
 	} {
 		if appEnv[k] != want {
 			t.Errorf("appEnv %s = %q, want %q", k, appEnv[k], want)

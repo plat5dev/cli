@@ -7,11 +7,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
-
-	"gopkg.in/yaml.v3"
 
 	"github.com/plat5dev/cli/internal/controlplane"
 )
@@ -149,36 +146,6 @@ func TestFixtureFeedServicesDecode(t *testing.T) {
 		}
 		if len(services) == 0 {
 			t.Errorf("%s: no services", f)
-		}
-	}
-}
-
-// init's identity and audit files are routes generate's for init's plat5.yml,
-// less the routes init drops: service accounts on a project; invites and POST
-// on bindings on an environment. Comments aside, they're the same YAML.
-func TestInitServiceFilesAreGenerated(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "plat5.yml"), mustInitFile(t, "initfiles/plat5.yml"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	captureStdout(t, func() {
-		if err := runRoutesGenerate(routesGenerateCmd, []string{filepath.Join(dir, "plat5.yml")}); err != nil {
-			t.Fatal(err)
-		}
-	})
-	parse := func(data []byte) map[string]any {
-		var v map[string]any
-		if err := yaml.Unmarshal(data, &v); err != nil {
-			t.Fatal(err)
-		}
-		return v
-	}
-	for _, svc := range []string{"identity", "audit"} {
-		generated, _ := os.ReadFile(filepath.Join(dir, "services", svc+".yml"))
-		want := parse(generated)
-		got := parse(mustInitFile(t, "initfiles/services/"+svc+".yml"))
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("initfiles/services/%s.yml isn't plat5 routes generate's output:\ngot  %v\nwant %v", svc, got, want)
 		}
 	}
 }

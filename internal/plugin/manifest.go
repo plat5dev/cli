@@ -4,6 +4,8 @@ package plugin
 import (
 	"bytes"
 	"fmt"
+	"net/mail"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -459,4 +461,98 @@ func (p *Plugin) IsRendered(rel string) bool {
 		}
 	}
 	return false
+}
+
+var (
+	hostnameRE = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$`)
+	slugRE     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+)
+
+// ValidatePromptValue checks val against a declarative prompt validate rule
+// (nonempty, url, http_url, hostname, origin, slug, email). Empty values are
+// allowed unless rule == "nonempty" (requiredness is enforced separately).
+func ValidatePromptValue(rule, val string) error {
+	rule = strings.TrimSpace(rule)
+	val = strings.TrimSpace(val)
+	if rule == "" {
+		return nil
+	}
+	if val == "" {
+		if rule == "nonempty" {
+			return fmt.Errorf("value is required")
+		}
+		return nil
+	}
+	switch rule {
+	case "nonempty":
+		return nil
+	case "url":
+		u, err := url.Parse(val)
+		if err != nil || u.Scheme == "" || u.Host == "" {
+			return fmt.Errorf("must be a valid URL (got %q)", val)
+		}
+		return nil
+	case "http_url":
+		u, err := url.Parse(val)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("must be an http:// or https:// URL (got %q)", val)
+		}
+		return nil
+	case "origin":
+		u, err := url.Parse(val)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+			return fmt.Errorf("must be an origin like https://app.example.com (got %q)", val)
+		}
+		return nil
+	case "hostname":
+		if strings.Contains(val, "://") || strings.Contains(val, "/") || !hostnameRE.MatchString(val) {
+			return fmt.Errorf("must be a valid hostname without scheme or path (got %q)", val)
+		}
+		return nil
+	case "slug":
+		if !slugRE.MatchString(val) {
+			return fmt.Errorf("must be lowercase letters, digits, and hyphens (got %q)", val)
+		}
+		return nil
+	case "email":
+		addr, err := mail.ParseAddress(val)
+		if err != nil || addr.Address != val {
+			return fmt.Errorf("must be a valid email address (got %q)", val)
+		}
+		return nil
+	default:
+		return nil
+	}
+}
+
+// EvalWhen evaluates a prompt's declarative `when:` condition against previously
+// collected prompt values. Supports:
+//   - "" (empty) → true
+//   - "key == value" / "key != value" (with optional quotes around value)
+//   - "!key" → true when values[key] is empty or "false"
+//   - "key" → true when values[key] is non-empty and not "false"
+func EvalWhen(expr string, values map[string]string) bool {
+	expr = strings.TrimSpace(expr)
+	if expr == "" {
+		return true
+	}
+	unquote := func(s string) string {
+		s = strings.TrimSpace(s)
+		if len(s) >= 2 && ((s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'')) {
+			return s[1 : len(s)-1]
+		}
+		return s
+	}
+	if k, rhs, ok := strings.Cut(expr, "!="); ok {
+		return strings.TrimSpace(values[strings.TrimSpace(k)]) != unquote(rhs)
+	}
+	if k, rhs, ok := strings.Cut(expr, "=="); ok {
+		return strings.TrimSpace(values[strings.TrimSpace(k)]) == unquote(rhs)
+	}
+	if strings.HasPrefix(expr, "!") {
+		v := strings.TrimSpace(values[strings.TrimSpace(expr[1:])])
+		return v == "" || strings.EqualFold(v, "false")
+	}
+	v := strings.TrimSpace(values[expr])
+	return v != "" && !strings.EqualFold(v, "false")
 }
