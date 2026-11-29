@@ -67,18 +67,22 @@ services:
 `
 	idSvc := `identity:
   url: http://identity:3000
-  routes:
-    - method: GET
-      path: /orgs
-      auth: authenticated
+  scopes:
+    user:
+      routes:
+        - path: /orgs
+          upstream: /roots/organization
+          methods: [POST]
 `
 	auditSvc := `audit:
   url: http://audit:3002
-  routes:
-    - method: GET
-      path: /orgs/{organization}/audit
-      kind: organization
-      permission: organization:read
+  scopes:
+    organization:
+      upstream_prefix: /nodes/{organization.id}
+      routes:
+        - path: /audit-events
+          methods:
+            GET: { permissions: audit:read }
 `
 	if err := os.WriteFile(filepath.Join(dir, "plat5.yml"), []byte(plat5), 0o644); err != nil {
 		t.Fatal(err)

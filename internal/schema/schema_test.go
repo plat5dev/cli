@@ -137,10 +137,10 @@ func TestFriendlyPatternErrorsAndServiceURLs(t *testing.T) {
 	}
 }
 
-func TestKindHostAndRateLimitTiers(t *testing.T) {
+func TestRateLimitTiersAndShorthand(t *testing.T) {
 	c := sample()
 	c["services"] = map[string]any{}
-	c["kinds"].(map[string]any)["organization"].(map[string]any)["host"] = "{organization}.api.example.com"
+	c["defaults"] = map[string]any{"rate_limit": "standard"}
 	c["rate_limits"] = map[string]any{
 		"standard": map[string]any{
 			"requests": 60,
@@ -151,23 +151,24 @@ func TestKindHostAndRateLimitTiers(t *testing.T) {
 		},
 	}
 	if errs, err := ValidateConfig(c); err != nil || len(errs) != 0 {
-		t.Fatalf("expected valid host and tiers, got %v / %v", errs, err)
+		t.Fatalf("expected valid tiers and rate_limit shorthand, got %v / %v", errs, err)
 	}
-	c["kinds"].(map[string]any)["organization"].(map[string]any)["host"] = "not a host"
+	c["kinds"].(map[string]any)["organization"].(map[string]any)["host"] = "{organization}.api.example.com"
 	if errs, _ := ValidateConfig(c); len(errs) == 0 {
-		t.Fatalf("expected invalid host to fail schema validation")
+		t.Fatalf("expected removed kind.host to fail schema validation")
 	}
 }
 
 func TestTier2CustomRolesPermissionsAndPolicyClaims(t *testing.T) {
 	c := sample()
 	c["policy_claims"] = []any{"acr", "org.sso"}
-	c["custom_roles"] = true
-	c["permissions"] = map[string]any{
-		"billing:read": map[string]any{
-			"description":            "Read billing",
-			"bindable_at":            []any{"organization"},
-			"custom_role_assignable": true,
+	c["custom_roles"] = map[string]any{
+		"permissions": map[string]any{
+			"billing:read": map[string]any{
+				"description": "Read billing",
+				"bindable_at": []any{"organization"},
+				"assignable":  true,
+			},
 		},
 	}
 	c["services"] = map[string]any{
@@ -180,6 +181,7 @@ func TestTier2CustomRolesPermissionsAndPolicyClaims(t *testing.T) {
 							"path":        "/status",
 							"methods":     []any{"GET"},
 							"permissions": "organization:read",
+							"rate_limit":  "standard",
 						},
 					},
 				},

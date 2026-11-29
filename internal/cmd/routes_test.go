@@ -232,9 +232,14 @@ services: [services/identity.yml, services/audit.yml]
 	})
 	idBytes, _ := os.ReadFile(filepath.Join(dir, "services", "identity.yml"))
 	auBytes, _ := os.ReadFile(filepath.Join(dir, "services", "audit.yml"))
-	for _, want := range []string{"organization_read", "organization_bindings_write", "project_create", "guests_write"} {
+	for _, want := range []string{"organization_read", "organization_bindings_write", "project_create"} {
 		if !strings.Contains(string(idBytes), want) {
 			t.Errorf("identity.yml missing %q:\n%s", want, idBytes)
+		}
+	}
+	for _, forbid := range []string{"guests_write", "/bindings", "/roles", "/groups", "/permissions"} {
+		if strings.Contains(string(idBytes), forbid) {
+			t.Errorf("identity.yml in authorizer mode should not contain %q:\n%s", forbid, idBytes)
 		}
 	}
 	if !strings.Contains(string(auBytes), "audit_read") {
@@ -294,13 +299,17 @@ services:
 		t.Errorf("identity.yml should keep GET /projects:\n%s", idBytes)
 	}
 	// DELETE /orgs/{organization}/invites/{invite_id} was excluded via routes.exclude,
-	// while the project scope's /invites/{invite_id} remains.
-	orgSection, projSection, _ := strings.Cut(string(idBytes), "\n    project:")
+	// while GET/POST /invites remain on organization and child scopes have no /invites.
+	orgSection, rest, _ := strings.Cut(string(idBytes), "\n    project:")
+	projSection, _, _ := strings.Cut(rest, "\n    user:")
 	if strings.Contains(orgSection, "- path: /invites/{invite_id}") {
 		t.Errorf("organization scope should omit excluded /invites/{invite_id}:\n%s", orgSection)
 	}
-	if !strings.Contains(projSection, "- path: /invites/{invite_id}") {
-		t.Errorf("project scope should keep /invites/{invite_id}:\n%s", projSection)
+	if !strings.Contains(orgSection, "- path: /invites\n") {
+		t.Errorf("organization scope should keep /invites:\n%s", orgSection)
+	}
+	if strings.Contains(projSection, "/invites") {
+		t.Errorf("project scope should not have /invites (root-only):\n%s", projSection)
 	}
 	// GET /orgs/{organization}/audit-events was excluded via routes.exclude.
 	if strings.Contains(string(auBytes), "organization:") {

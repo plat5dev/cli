@@ -550,6 +550,7 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 	idFile, auditFile := routegen.Generate(kinds, routegen.Options{
 		PermissionSeparator: permSep,
 		Exclude:             claimed,
+		ExternalAuthorizer:  routegen.HasExternalAuthorizer(plat5Bytes),
 	})
 	for _, gen := range []routegen.File{idFile, auditFile} {
 		rel := "services/" + gen.Service + ".yml"

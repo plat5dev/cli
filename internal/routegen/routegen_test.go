@@ -94,9 +94,21 @@ func TestGenerate(t *testing.T) {
 		!reflect.DeepEqual(r.Methods, []Method{{"GET", []string{AnyMember}}, {"POST", []string{"team:create"}}}) {
 		t.Errorf("/boards: %+v", r)
 	}
-	// Membership: one upstream; DELETE on a root only.
-	if r := find(t, identity, "team", "/membership"); r.Upstream != "/nodes/{team.id}/memberships/{member.id}" || len(r.Methods) != 2 {
-		t.Errorf("team /membership: %+v", r)
+	// Membership: GET on memberships/{member.id}, root DELETE on members/{member.id}.
+	var teamMembership []Route
+	for _, s := range identity.Scopes {
+		if s.Name == "team" {
+			for _, r := range s.Routes {
+				if r.Path == "/membership" {
+					teamMembership = append(teamMembership, r)
+				}
+			}
+		}
+	}
+	if len(teamMembership) != 2 ||
+		teamMembership[0].Upstream != "/nodes/{team.id}/memberships/{member.id}" ||
+		teamMembership[1].Upstream != "/nodes/{team.id}/members/{member.id}" {
+		t.Errorf("team /membership: %+v", teamMembership)
 	}
 	if r := find(t, identity, "board", "/membership"); len(r.Methods) != 1 {
 		t.Errorf("board /membership: %+v", r)
@@ -156,8 +168,18 @@ func TestGenerate(t *testing.T) {
 	if r := find(t, identity, "board", "/restore"); !r.AllowDeleted || r.Methods[0].Required[0] != "team:delete" {
 		t.Errorf("board /restore: %+v", r)
 	}
-	if r := find(t, identity, "board", "/invites"); r.Methods[0].Required[0] != "guests:write" {
-		t.Errorf("board /invites: %+v", r)
+	// Invites are root-only.
+	if r := find(t, identity, "team", "/invites"); r.Methods[0].Required[0] != "team:bindings:write" {
+		t.Errorf("team /invites: %+v", r)
+	}
+	for _, s := range identity.Scopes {
+		if s.Name == "board" {
+			for _, r := range s.Routes {
+				if r.Path == "/invites" || r.Path == "/invites/{invite_id}" {
+					t.Errorf("child scope must not generate invite route: %+v", r)
+				}
+			}
+		}
 	}
 	if r := find(t, identity, "user", "/teams"); r.Upstream != "/roots/team" || r.Methods[0].Required != nil {
 		t.Errorf("user /teams: %+v", r)
@@ -184,12 +206,32 @@ func TestGenerateWithUnderscoreSeparator(t *testing.T) {
 	if r := find(t, identity, "organization", "/projects"); r.Methods[1].Required[0] != "project_create" {
 		t.Errorf("org /projects: %+v", r)
 	}
-	if r := find(t, identity, "project", "/invites"); r.Methods[0].Required[0] != "guests_write" {
-		t.Errorf("project /invites: %+v", r)
+	if r := find(t, identity, "organization", "/invites"); r.Methods[0].Required[0] != "organization_bindings_write" {
+		t.Errorf("org /invites: %+v", r)
 	}
 	if r := find(t, audit, "project", "/audit-events"); r.Methods[0].Required[0] != "audit_read" {
 		t.Errorf("audit project: %+v", r)
 	}
+}
+
+func TestGenerateExternalAuthorizerOmitsRBACRoutes(t *testing.T) {
+	identity, _ := Generate([]Kind{
+		{Name: "organization", Path: "/orgs/{organization}", ListPermission: "organization_read"},
+		{Name: "project", Parent: "organization", Path: "/projects/{project}", ListPermission: "project_read"},
+	}, Options{PermissionSeparator: "_", ExternalAuthorizer: true})
+	for _, s := range identity.Scopes {
+		for _, r := range s.Routes {
+			for _, forbidden := range []string{"/bindings", "/groups", "/roles", "/permissions"} {
+				if r.Path == forbidden || strings.HasPrefix(r.Path, forbidden+"/") {
+					t.Errorf("external authorizer mode should omit %s %s", s.Name, r.Path)
+				}
+			}
+		}
+	}
+	// Core tenancy/invite/service-account routes stay present.
+	_ = find(t, identity, "organization", "/invites")
+	_ = find(t, identity, "organization", "/members")
+	_ = find(t, identity, "organization", "/service-accounts")
 }
 
 func TestGenerateWithExclude(t *testing.T) {

@@ -579,23 +579,35 @@ func reportGateway(client *controlplane.Client, revision int64, w io.Writer, ind
 		if err != nil {
 			return err
 		}
-		if gatewaySettled(st.Gateway, revision) || !time.Now().Before(deadline) {
+		if gatewaySettled(st.Gateway, revision) && (len(st.Identity) == 0 || gatewaySettled(st.Identity, revision)) || !time.Now().Before(deadline) {
 			break
 		}
 		time.Sleep(gatewayPoll)
 	}
-	if len(st.Gateway) == 0 {
-		fmt.Fprintf(w, "%sgateway: no replica has reported in the last minute\n", indent)
+	gwErr := reportReader(w, indent, "gateway", st.Gateway, revision)
+	var idErr error
+	if len(st.Identity) > 0 {
+		idErr = reportReader(w, indent, "identity", st.Identity, revision)
+	}
+	if gwErr != nil {
+		return gwErr
+	}
+	return idErr
+}
+
+func reportReader(w io.Writer, indent, name string, replicas []controlplane.GatewayReplica, revision int64) error {
+	if len(replicas) == 0 {
+		fmt.Fprintf(w, "%s%s: no replica has reported in the last minute\n", indent, name)
 		return nil
 	}
 	on, refused := 0, 0
-	for _, r := range st.Gateway {
+	for _, r := range replicas {
 		if r.Loaded >= revision {
 			on++
 		}
 	}
-	fmt.Fprintf(w, "%sgateway: %d/%d replicas on revision %d\n", indent, on, len(st.Gateway), revision)
-	for _, r := range st.Gateway {
+	fmt.Fprintf(w, "%s%s: %d/%d replicas on revision %d\n", indent, name, on, len(replicas), revision)
+	for _, r := range replicas {
 		switch {
 		case r.Loaded >= revision:
 		case r.Refused != nil && r.Refused.Revision >= revision:
@@ -606,7 +618,7 @@ func reportGateway(client *controlplane.Client, revision int64, w io.Writer, ind
 		}
 	}
 	if refused > 0 {
-		return fmt.Errorf("revision %d is applied, but %d of %d gateway replicas refused it and serve the revision they had", revision, refused, len(st.Gateway))
+		return fmt.Errorf("revision %d is applied, but %d of %d %s replicas refused it and serve the revision they had", revision, refused, len(replicas), name)
 	}
 	return nil
 }

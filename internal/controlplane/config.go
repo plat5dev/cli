@@ -268,6 +268,7 @@ func (c *Client) GetRevision(n int64) (*Revision, error) {
 type Status struct {
 	Revision int64            `json:"revision"`
 	Gateway  []GatewayReplica `json:"gateway"`
+	Identity []GatewayReplica `json:"identity"`
 }
 
 // GatewayReplica is a gateway replica that long-polled in the last minute: the

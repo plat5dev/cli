@@ -39,6 +39,10 @@ type Options struct {
 	// Exclude omits matching generated routes (each entry is "<METHOD> /path",
 	// for example "POST /orgs"). Matched by HTTP method and path shape.
 	Exclude []string
+	// ExternalAuthorizer omits built-in RBAC routes (bindings, groups, roles,
+	// permissions) because identity returns 404 for them when top-level
+	// authorizer is configured.
+	ExternalAuthorizer bool
 }
 
 // Prefix is the kind's permission prefix: its list_permission without
@@ -215,10 +219,6 @@ func Generate(kinds []Kind, opts Options) (identity, audit File) {
 		p := k.Prefix(sep)
 		prefix := "/nodes/{" + k.Name + ".id}"
 		read, write := perms(join(p, "bindings", "read")), perms(join(p, "bindings", "write"))
-		invite := write
-		if !k.Root() {
-			invite = perms(join("guests", "write"))
-		}
 		routes := []Route{
 			{Path: "/", Methods: []Method{
 				{"GET", perms(join(p, "read"))}, {"PATCH", perms(join(p, "write"))}, {"DELETE", perms(join(p, "delete"))},
@@ -233,38 +233,54 @@ func Generate(kinds []Kind, opts Options) (identity, audit File) {
 				}})
 			}
 		}
-		membership := Route{Path: "/membership", Upstream: prefix + "/memberships/{member.id}", Methods: []Method{{"GET", anyMember}}}
+		routes = append(routes, Route{Path: "/membership", Upstream: prefix + "/memberships/{member.id}", Methods: []Method{{"GET", anyMember}}})
 		if k.Root() {
-			membership.Methods = append(membership.Methods, Method{"DELETE", anyMember})
+			routes = append(routes, Route{Path: "/membership", Upstream: prefix + "/members/{member.id}", Methods: []Method{{"DELETE", anyMember}}})
 		}
-		rolesRoute := Route{Path: "/roles", Methods: []Method{{"GET", anyMember}}}
-		if k.Root() {
-			rolesRoute.Methods = append(rolesRoute.Methods, Method{"POST", write})
+		if !opts.ExternalAuthorizer {
+			routes = append(routes,
+				Route{Path: "/bindings", Methods: []Method{{"GET", read}, {"POST", write}}},
+				Route{Path: "/bindings/{binding_id}", Methods: []Method{{"PATCH", write}, {"DELETE", write}}},
+			)
 		}
-		routes = append(routes, membership,
-			Route{Path: "/bindings", Methods: []Method{{"GET", read}, {"POST", write}}},
-			Route{Path: "/bindings/{binding_id}", Methods: []Method{{"PATCH", write}, {"DELETE", write}}},
+		routes = append(routes,
 			Route{Path: "/service-accounts", Methods: []Method{{"GET", read}, {"POST", write}}},
 			Route{Path: "/service-accounts/{service_account_id}", Methods: []Method{{"GET", read}, {"PATCH", write}, {"DELETE", write}}},
 			Route{Path: "/service-accounts/{service_account_id}/keys", Methods: []Method{{"GET", write}, {"POST", write}}},
 			Route{Path: "/service-accounts/{service_account_id}/keys/{key_id}", Methods: []Method{{"PATCH", write}, {"DELETE", write}}},
-			Route{Path: "/invites", Methods: []Method{{"GET", invite}, {"POST", invite}}},
-			Route{Path: "/invites/{invite_id}", Methods: []Method{{"DELETE", invite}}},
-			rolesRoute,
 		)
+		if !opts.ExternalAuthorizer {
+			rolesRoute := Route{Path: "/roles", Methods: []Method{{"GET", anyMember}}}
+			if k.Root() {
+				rolesRoute.Methods = append(rolesRoute.Methods, Method{"POST", write})
+			}
+			routes = append(routes, rolesRoute)
+		}
 		if k.Root() {
 			routes = append(routes,
-				Route{Path: "/roles/{role_id}", Methods: []Method{{"GET", anyMember}, {"PATCH", write}, {"DELETE", write}}},
-				Route{Path: "/permissions", Methods: []Method{{"GET", read}}},
+				Route{Path: "/invites", Methods: []Method{{"GET", write}, {"POST", write}}},
+				Route{Path: "/invites/{invite_id}", Methods: []Method{{"DELETE", write}}},
+			)
+			if !opts.ExternalAuthorizer {
+				routes = append(routes,
+					Route{Path: "/roles/{role_id}", Methods: []Method{{"GET", anyMember}, {"PATCH", write}, {"DELETE", write}}},
+					Route{Path: "/permissions", Methods: []Method{{"GET", read}}},
+				)
+			}
+			routes = append(routes,
 				Route{Path: "/security-policy", Methods: []Method{{"GET", read}, {"PATCH", write}}},
 				Route{Path: "/members", Methods: []Method{{"GET", read}}},
 				Route{Path: "/members/{member_id}", Methods: []Method{{"GET", anyMember}, {"DELETE", write}}},
 				Route{Path: "/members/{member_id}/status", Methods: []Method{{"PATCH", write}}},
-				Route{Path: "/groups", Methods: []Method{{"GET", read}, {"POST", write}}},
-				Route{Path: "/groups/{group_id}", Methods: []Method{{"GET", read}, {"PATCH", write}, {"DELETE", write}}},
-				Route{Path: "/groups/{group_id}/members", Methods: []Method{{"GET", read}, {"POST", write}}},
-				Route{Path: "/groups/{group_id}/members/{member_id}", Methods: []Method{{"DELETE", write}}},
 			)
+			if !opts.ExternalAuthorizer {
+				routes = append(routes,
+					Route{Path: "/groups", Methods: []Method{{"GET", read}, {"POST", write}}},
+					Route{Path: "/groups/{group_id}", Methods: []Method{{"GET", read}, {"PATCH", write}, {"DELETE", write}}},
+					Route{Path: "/groups/{group_id}/members", Methods: []Method{{"GET", read}, {"POST", write}}},
+					Route{Path: "/groups/{group_id}/members/{member_id}", Methods: []Method{{"DELETE", write}}},
+				)
+			}
 			roots = append(roots, Route{Path: k.Collection(), Upstream: "/roots/" + k.Name, Methods: []Method{{Verb: "POST"}}})
 		}
 		identity.Scopes = append(identity.Scopes, Scope{Name: k.Name, UpstreamPrefix: prefix, Routes: routes})
@@ -663,6 +679,9 @@ func WriteFiles(opts Options, paths ...string) ([]string, error) {
 		return nil, fmt.Errorf("%s: %w", filepath.Base(paths[0]), err)
 	}
 	genOpts := opts
+	if !genOpts.ExternalAuthorizer {
+		genOpts.ExternalAuthorizer = HasExternalAuthorizer(docs...)
+	}
 	if claimed := claimedRoutes(kinds, docs, paths); len(claimed) > 0 {
 		genOpts.Exclude = append(append([]string(nil), opts.Exclude...), claimed...)
 	}
@@ -691,6 +710,22 @@ func WriteFiles(opts Options, paths ...string) ([]string, error) {
 		}
 	}
 	return written, nil
+}
+
+// HasExternalAuthorizer reports whether the merged plat5.yml docs declare a
+// non-null top-level `authorizer` block.
+func HasExternalAuthorizer(docs ...[]byte) bool {
+	has := false
+	for _, data := range docs {
+		var top map[string]any
+		if err := yaml.Unmarshal(data, &top); err != nil {
+			continue
+		}
+		if v, ok := top["authorizer"]; ok {
+			has = v != nil
+		}
+	}
+	return has
 }
 
 // keep reads the fields Kept of the service in an existing file. No file keeps

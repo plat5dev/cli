@@ -56,6 +56,26 @@ func checkStaticRules(instance any) []FieldError {
 		}
 	}
 
+	// custom_roles.permissions: bindable_at must reference declared kinds.
+	if cr, ok := cfg["custom_roles"].(map[string]any); ok {
+		if perms, ok := cr["permissions"].(map[string]any); ok {
+			for permName, permRaw := range perms {
+				perm, ok := permRaw.(map[string]any)
+				if !ok {
+					continue
+				}
+				if ba, ok := perm["bindable_at"].([]any); ok {
+					for i, kRaw := range ba {
+						kName, _ := kRaw.(string)
+						if _, exists := kinds[kName]; !exists {
+							add(fmt.Sprintf("custom_roles.permissions.%s.bindable_at[%d]", permName, i), fmt.Sprintf("%q is not a kind", kName))
+						}
+					}
+				}
+			}
+		}
+	}
+
 	// rate_limits: count_at must reference a declared kind.
 	for rlName, rlRaw := range rateLimits {
 		rl, ok := rlRaw.(map[string]any)
@@ -69,29 +89,35 @@ func checkStaticRules(instance any) []FieldError {
 		}
 	}
 
-	// defaults.rate_limit: each entry must reference a declared policy without count_at.
+	// defaults.rate_limit: each entry (string or list) must reference a declared policy without count_at.
 	if defs, ok := cfg["defaults"].(map[string]any); ok {
-		if drl, ok := defs["rate_limit"].([]any); ok {
+		checkDefaultPolicy := func(path, name string) {
+			rlRaw, exists := rateLimits[name]
+			if !exists {
+				add(path, fmt.Sprintf("%q is not a rate_limit policy", name))
+				return
+			}
+			if rl, ok := rlRaw.(map[string]any); ok {
+				if ca, ok := rl["count_at"].(string); ok && ca != "" {
+					add(path, fmt.Sprintf("%q counts at a kind: a default applies to user and public routes too, which have no node to count at", name))
+				}
+			}
+		}
+		switch drl := defs["rate_limit"].(type) {
+		case string:
+			checkDefaultPolicy("defaults.rate_limit", drl)
+		case []any:
 			for i, nameRaw := range drl {
 				name, _ := nameRaw.(string)
-				rlRaw, exists := rateLimits[name]
-				if !exists {
-					add(fmt.Sprintf("defaults.rate_limit[%d]", i), fmt.Sprintf("%q is not a rate_limit policy", name))
-					continue
-				}
-				if rl, ok := rlRaw.(map[string]any); ok {
-					if ca, ok := rl["count_at"].(string); ok && ca != "" {
-						add(fmt.Sprintf("defaults.rate_limit[%d]", i), fmt.Sprintf("%q counts at a kind: a default applies to user and public routes too, which have no node to count at", name))
-					}
-				}
+				checkDefaultPolicy(fmt.Sprintf("defaults.rate_limit[%d]", i), name)
 			}
 		}
 	}
 
 	// Services & scopes: static route/scope restrictions + cross-service route collision checks.
 	services, _ := cfg["services"].(map[string]any)
-	chainPaths, chainHosts := kindChainInfo(kinds)
-	seenRoutes := map[string]string{} // "<host> <METHOD> <pathShape>" -> "<service> (<scope>)"
+	chainPaths := kindChainPaths(kinds)
+	seenRoutes := map[string]string{} // "<METHOD> <pathShape>" -> "<service> (<scope>)"
 
 	svcNames := make([]string, 0, len(services))
 	for svcName := range services {
@@ -222,10 +248,9 @@ func checkStaticRules(instance any) []FieldError {
 				if rpath != "" {
 					pub := expandScopePublicPath(chainPaths, scopeName, rpath)
 					shape := normalizeRouteShape(pub)
-					host := chainHosts[scopeName]
 					owner := fmt.Sprintf("services.%s.scopes.%s", svcName, scopeName)
 					for _, verb := range verbs {
-						key := host + " " + verb + " " + shape
+						key := verb + " " + shape
 						if prev, dup := seenRoutes[key]; dup {
 							add(routeAt, fmt.Sprintf("route %s %s collides with %s", verb, pub, prev))
 						} else {
@@ -241,14 +266,12 @@ func checkStaticRules(instance any) []FieldError {
 	return errs
 }
 
-func kindChainInfo(kinds map[string]any) (paths map[string]string, hosts map[string]string) {
-	paths = make(map[string]string, len(kinds))
-	hosts = make(map[string]string, len(kinds))
+func kindChainPaths(kinds map[string]any) map[string]string {
+	paths := make(map[string]string, len(kinds))
 	for name := range kinds {
 		var pieces []string
 		cur := name
 		seen := map[string]bool{}
-		rootHost := ""
 		for cur != "" && !seen[cur] {
 			seen[cur] = true
 			km, ok := kinds[cur].(map[string]any)
@@ -258,9 +281,6 @@ func kindChainInfo(kinds map[string]any) (paths map[string]string, hosts map[str
 			if p, ok := km["path"].(string); ok && p != "" {
 				pieces = append(pieces, p)
 			}
-			if h, ok := km["host"].(string); ok && h != "" {
-				rootHost = h
-			}
 			parent, _ := km["parent"].(string)
 			cur = parent
 		}
@@ -268,9 +288,8 @@ func kindChainInfo(kinds map[string]any) (paths map[string]string, hosts map[str
 			pieces[i], pieces[j] = pieces[j], pieces[i]
 		}
 		paths[name] = strings.Join(pieces, "")
-		hosts[name] = rootHost
 	}
-	return paths, hosts
+	return paths
 }
 
 func expandScopePublicPath(chainPaths map[string]string, scope, routePath string) string {

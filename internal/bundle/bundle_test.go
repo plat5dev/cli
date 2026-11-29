@@ -86,7 +86,7 @@ func TestCoreEnv(t *testing.T) {
 // Core sets only env that plat5's own compose sets, service by service. Checked
 // when plat5 is checked out beside the CLI, as in plat5dev.
 func TestCoreEnvMatchesPlat5(t *testing.T) {
-	theirs, err := os.ReadFile(filepath.Join("..", "..", "..", "plat5", "compose", "docker-compose.yml"))
+	theirs, err := os.ReadFile(filepath.Join("..", "..", "..", "plat5", "compose", "docker-compose.prod.yml"))
 	if err != nil {
 		t.Skipf("no plat5 compose beside the CLI: %v", err)
 	}
