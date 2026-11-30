@@ -376,7 +376,7 @@ func (s *Stack) Env() []string {
 		env["IDP_ISSUER"] = c.URL(ports.Auth)
 		env["IDP_JWKS_URI"] = "http://auth:5000/.well-known/jwks.json"
 		env["IDP_AUDIENCES"] = strings.Join(c.AuthClients(), ",")
-		env["IDP_SUBJECT_CLAIM"] = "properties.user_id"
+		env["IDP_SUBJECT_CLAIM"] = "sub"
 		env["IDP_NAME_CLAIMS"] = config.DefaultIdPNameClaims
 	} else {
 		env["IDP_ISSUER"] = c.IdP.Issuer
@@ -397,8 +397,8 @@ func (s *Stack) Env() []string {
 		env["OPERATOR_AUTH_ISSUER"] = c.URL(ports.OperatorAuth)
 		env["OPERATOR_AUTH_JWKS_URI"] = "http://operator-auth:5000/.well-known/jwks.json"
 		env["OPERATOR_AUTH_AUDIENCES"] = config.OperatorClient
-		env["OPERATOR_AUTH_ID_CLAIM"] = "properties.user_id"
-		env["OPERATOR_AUTH_EMAIL_CLAIM"] = "properties.email"
+		env["OPERATOR_AUTH_ID_CLAIM"] = config.DefaultOperatorIDClaim
+		env["OPERATOR_AUTH_EMAIL_CLAIM"] = config.DefaultOperatorEmailClaim
 	}
 
 	for key, name := range map[string]string{
@@ -440,7 +440,7 @@ func (s *Stack) AppEnv() []string {
 		"PLAT5_AUTH_URL":              "",
 		"PLAT5_AUTH_CLIENT_ID":        config.DefaultAuthClient,
 		"PLAT5_AUTH_AUDIENCE":         "",
-		"PLAT5_AUTH_SUBJECT_CLAIM":    "properties.user_id",
+		"PLAT5_AUTH_SUBJECT_CLAIM":    "sub",
 		"OTEL_EXPORTER_OTLP_ENDPOINT": otel,
 		"OTEL_EXPORTER_OTLP_HEADERS":  otelHeaders,
 		// The operator module, for the operator console.

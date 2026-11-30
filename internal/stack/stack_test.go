@@ -95,7 +95,7 @@ func TestEnvWiresLocalAuth(t *testing.T) {
 		"IDP_JWKS_URI":                "http://auth:5000/.well-known/jwks.json",
 		"IDP_AUDIENCES":               "plat5",
 		"AUTH_REDIRECT_URIS":          "http://localhost:3001/callback",
-		"IDP_SUBJECT_CLAIM":           "properties.user_id",
+		"IDP_SUBJECT_CLAIM":           "sub",
 		"IDP_NAME_CLAIMS":             "name,preferred_username",
 		"OTEL_EXPORTER_OTLP_ENDPOINT": "http://alloy:4318",
 		"AUTH_DEV_USERS":              "dev@example.com:password",

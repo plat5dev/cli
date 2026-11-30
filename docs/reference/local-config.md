@@ -105,5 +105,5 @@ Added to the existing `AppEnv` variables documented in [`../README.md`](../READM
 | Env | Value |
 |-----|-------|
 | `PLAT5_AUTH_AUDIENCE` | First non-wildcard audience from `idp.audiences` (empty with local Auth) |
-| `PLAT5_AUTH_SUBJECT_CLAIM` | `properties.user_id` with local Auth; `idp.subject_claim` (default `sub`) with external IdP |
+| `PLAT5_AUTH_SUBJECT_CLAIM` | `sub` with local Auth; `idp.subject_claim` (default `sub`) with external IdP |
 | `OTEL_EXPORTER_OTLP_HEADERS` | Comma-separated `k=v` headers from `otel.headers` (empty if unset) |
