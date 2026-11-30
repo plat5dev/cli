@@ -76,8 +76,8 @@ func TestComposableCLIBlackBox(t *testing.T) {
 	projA := filepath.Join(t.TempDir(), "proj-a")
 	out, err = runCLI(absRoot, "init", projA, "--sources", absRoot,
 		"--preset", "enterprise",
-		"--auth", "auth0", "--set", "auth0.domain=acme.us.auth0.com", "--set", "auth0.audience=https://api.acme.com",
-		"--authz", "cerbos",
+		"--idp", "auth0", "--set", "auth0.domain=acme.us.auth0.com", "--set", "auth0.audience=https://api.acme.com",
+		"--authorizer", "cerbos",
 		"--service", "go-fiber-tasks-api",
 		"--ci", "github-actions",
 		"-y",

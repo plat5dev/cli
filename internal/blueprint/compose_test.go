@@ -36,10 +36,10 @@ func TestGeneratedProjectsComposeConfig(t *testing.T) {
 			name: "enterprise-cerbos-keycloak-go-fiber-consoles",
 			specs: []struct{ ref, slot, as string }{
 				{"enterprise", plugin.SlotPreset, ""},
-				{"keycloak", plugin.SlotAuth, ""},
-				{"cerbos", plugin.SlotAuthZ, ""},
-				{"cerbos", plugin.SlotOperatorAuthZ, ""},
-				{"okta", plugin.SlotOperatorAuth, ""},
+				{"keycloak", plugin.SlotIdP, ""},
+				{"cerbos", plugin.SlotAuthorizer, ""},
+				{"cerbos", plugin.SlotOperatorAuthorizer, ""},
+				{"okta", plugin.SlotOperatorIdP, ""},
 				{"go-fiber-tasks-api", plugin.SlotService, "api"},
 				{"go-fiber-service", plugin.SlotService, "orders"},
 				{"solid-customer-console", plugin.SlotCustomerConsole, ""},
@@ -51,7 +51,7 @@ func TestGeneratedProjectsComposeConfig(t *testing.T) {
 			name: "saas-topaz-bun-effect-local-lgtm",
 			specs: []struct{ ref, slot, as string }{
 				{"saas", plugin.SlotPreset, ""},
-				{"topaz", plugin.SlotAuthZ, ""},
+				{"topaz", plugin.SlotAuthorizer, ""},
 				{"bun-effect-tasks-api", plugin.SlotService, "api"},
 				{"solid-customer-console", plugin.SlotCustomerConsole, ""},
 				{"local-lgtm", plugin.SlotObservability, ""},

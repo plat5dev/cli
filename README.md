@@ -3,30 +3,31 @@
 Run Plat5 locally, and manage a deployment's config. Everything runs in Docker: the CLI is one binary and needs nothing else.
 
 ```bash
-plat5 init my-app       # a project: the config, plus an API starter and the consoles if you pick one
+plat5 init my-app       # compose a project from plugins or a recipe (interactive wizard or flags)
 cd my-app
 plat5 start             # Plat5 and its modules; applies the config; runs your apps; prints links, logins, a key
 ```
 
-`plat5 init` writes a project you own. It asks for a starter; `-y` takes `--template none`, Plat5 alone. With an API starter (`--template go-fiber-api`):
+`plat5 init` writes a project you own from composable plugins ([`docs/concepts/composition.md`](docs/concepts/composition.md)). Run without flags to launch the interactive wizard, pass `--recipe quickstart -y` for a full starter stack, or `-y` alone for bare Plat5 (`--preset minimal`). With `--recipe b2b-saas -y` (or `--service go-fiber-tasks-api --customer-console solid-customer-console --operator-console solid-operator-console`):
 
 ```
 my-app/
-  plat5.yml               the deployment's config, from the starter: its kinds, roles (or authorizer)
-                          and service files
-  services/               the service files it lists, from the starter: your API's, identity's, audit's
-  plat5.local.yml           how plat5 start runs it on your machine
-  api/                    your API, from the starter
-  customer-console/       your customers' console (--no-customer-console: none)
-  operator-console/       your operators' console (--no-operator-console: none)
+  plat5.yml               the deployment's config: kinds, roles (or authorizer), and service files
+  services/               per-service route files: your APIs, identity.yml, audit.yml
+  plat5.local.yml         how plat5 start runs the stack on your machine
+  api/                    your API service plugin (add more anytime with plat5 add)
+  customer-console/       your customers' console (--customer-console none to omit)
+  operator-console/       your operators' console (--operator-console none to omit)
   docker-compose.yml      runs your apps: includes each app folder's compose file
+  docker-compose.infra.yml  project-owned local infra (Cerbos, Topaz, Keycloak), stays up with -x app
   operator.yml            the operator gateway's config (control plane, services, authorizer)
+  .env.local              local secrets (mode 0600, gitignored) + .env.example template
   README.md               what's here, and how to run it
 ```
 
-Each app is a starting point the project owns, not a dependency. The first-party starters are `go-fiber-api`, `go-topaz-api`, `node-fastify-api` and `bun-effect-api`, each with the consoles beside it; what each one's API does is in its own README. A starter can also be `owner/repo` on GitHub, or a `.tar.gz` URL ([starters](#starters)).
+Every generated service, console, policy, and workflow belongs to your project, not a runtime dependency. Official plugins live in [`plat5dev/registry`](https://github.com/plat5dev/registry) and [`plat5dev/templates`](https://github.com/plat5dev/templates) (`go-fiber-service`, `bun-effect-service`, `node-fastify-service`, `go-fiber-tasks-api`, `bun-effect-tasks-api`, `node-fastify-tasks-api`, `go-topaz-documents-api`, `solid-customer-console`, `solid-operator-console`), and plugins can also be resolved from `owner/repo//subdir@ref`, git URLs, `.tar.gz` URLs, or local directories ([Plugins](#plugins)).
 
-`--template none` is Plat5 alone: `plat5.yml` with one kind, `organization`, and the roles `admin` and `member`, `services/identity.yml`, `services/audit.yml`, `plat5.local.yml`, and `operator.yml` for the operator gateway. Add your own API as a service file in `services/`, list it in `plat5.yml`'s `services`, and point `app.compose` in `plat5.local.yml` at its compose file. A service file's routes sit in a kind's scope, relative to its node (`/orgs/{organization}/…`), in the `user` scope for the person's own data, such as `/user/notification-settings` (the service gets `X-Plat5-User-Id`), or in `public` ([plat5 `docs/reference/config/services.md`](https://github.com/plat5dev/plat5/blob/master/docs/reference/config/services.md)).
+`plat5 init my-app -y` (no `--service` or `--recipe`) writes Plat5 alone: `plat5.yml` with one kind (`organization`) and roles (`admin`, `member`), `services/identity.yml`, `services/audit.yml`, `plat5.local.yml`, and `operator.yml`. Add services or providers anytime with `plat5 add`, or add your own service file in `services/`, list it in `plat5.yml`'s `services`, and include it in `docker-compose.yml`. A service file's routes sit in a kind's scope, relative to its node (`/orgs/{organization}/…`), in the `user` scope for the user's own data, such as `/user/notification-settings` (the service gets `X-Plat5-User-Id`), or in `public` ([plat5 `docs/reference/config/services.md`](https://github.com/plat5dev/plat5/blob/master/docs/reference/config/services.md)).
 
 Self-hosting a deployment is compose, not this CLI: [plat5 `docs/guides/deploy.md`](https://github.com/plat5dev/plat5/blob/master/docs/guides/deploy.md).
 
@@ -100,12 +101,14 @@ Local Auth runs in dev mode: `POST /dev/token` mints a token for any email, and 
 
 | Command | |
 |---------|--|
-| `plat5 init [dir] [--template <starter>] [--preset <name>]` | Create a project. Asks for the starter (or `--template none` with a preset) and modules; `-y` takes the defaults (`--template none`, `--preset minimal`, default modules). Presets: `minimal`, `saas`, `enterprise`, `public`. Use `--template go-topaz-api` for an OpenID AuthZEN 1.0 ReBAC starter with Topaz. `--no-auth`, `--no-observability`, `--no-operator` turn a module off. With a starter, `--no-customer-console` and `--no-operator-console` leave a console out. `--project-id <id>` sets the project id ([State](#state)); `--sources <dir>` runs checkouts ([contributors](#contributors-run-checkouts)) |
-| `plat5 start [-x module,…] [-v]` | Run the stack and your app, apply `plat5.yml`, seed the dev person, print the summary |
+| `plat5 init [dir] [flags]` | Create a composable project. Without selection flags, launches the interactive wizard; `-y` takes defaults (`--preset minimal`). Composable slot flags: `--recipe`, `--preset`, `--service` (repeatable, optional `:name`), `--idp`, `--authorizer`, `--operator`, `--operator-idp`, `--operator-authorizer`, `--customer-console`, `--operator-console`, `--observability`, `--ci`, `--deploy`, `--set`, `--dry-run`. Pass `none` to disable any optional layer (e.g. `--idp none`, `--operator none`, `--observability none`). `--project-id <id>` sets the project id ([State](#state)); `--sources <dir>` resolves sibling checkouts ([contributors](#contributors-run-checkouts)) |
+| `plat5 add <plugin> [flags]` | Add a service, IdP, authorizer, console, observability, CI, or deploy plugin to an existing project (`--slot`, `--as <name>`, `--set`, `--dry-run`, `-y`) |
+| `plat5 registry <list\|add\|remove\|update\|search\|validate>` | Manage plugin registries and validate a local registry directory |
+| `plat5 start [-x target,…] [-v]` | Run the stack, project infra, and your apps; apply `plat5.yml`; seed the dev user; print the summary |
 | `plat5 status` | The summary again, and container health |
 | `plat5 stop` | Stop everything. Data (volumes) is kept |
-| `plat5 reset [-y]` | Stop everything and delete the project's volumes: Plat5's and the operator's databases, your apps' volumes, Grafana's data. The next `start` seeds a fresh dev person. Asks first unless `-y` |
-| `plat5 logs [service…]` | Container logs. Follows on a terminal; piped, prints and exits. `--app` for your app; `-f` / `-f=false` to choose |
+| `plat5 reset [-y]` | Stop everything and delete the project's volumes: Plat5's and the operator's databases, your apps' volumes, Grafana's data. The next `start` seeds a fresh dev user. Asks first unless `-y` |
+| `plat5 logs [service…]` | Container logs. Follows on a terminal; piped, prints and exits. `--app` for your apps, `--infra` for project infra; `-f` / `-f=false` to choose |
 | `plat5 doctor` | Check Docker, `plat5.local.yml`, `plat5.yml`, `operator.yml`, and ports, the operator console's included (naming the Plat5 project that holds a busy one) |
 | `plat5 validate [-f file …] [plat5.yml]` | Check a deployment's config against the schema, offline (`--auth-config <file>` validates a control-plane `AUTH_CONFIG_FILE` against `control_plane_auth.json`) |
 | `plat5 plan [-f file …] [plat5.yml] [-out plan.json] [--detailed-exitcode]` | Dry run: the diff applying it would make |
@@ -214,9 +217,11 @@ source:                            # contributors: build from checkouts; plat5 i
 
 A service file's `url` is the address the gateway reaches, in the local stack as in any deployment, so `plat5 start` and `plat5 apply` send the same config. Write it with your app's compose service name: `url: http://api:3000`.
 
-When `plat5 start` runs `app.compose`, each service a `url` names is put on the Plat5 network with a generated override (`app-override.yml` in the stack dir), so the gateway reaches it by name, the same way on every OS. Its host port can then be bound to `127.0.0.1`: only the gateway may reach a Plat5 service, and the host port is for your own curls. With `plat5 start -x app` there is no container: `start` maps the name to your machine on the gateway (`extra_hosts: api:host-gateway`), so the app must listen there on the url's port, beyond loopback on Linux. A service named like a Plat5 service (`gateway`, `postgres`, …) can't join; rename it.
+When `plat5 start` runs `app.compose` or `infra.compose`, each service a `url` names is put on the Plat5 network with a generated override (`app-override.yml` / `infra-override.yml` in the stack dir), so the gateway reaches it by name, the same way on every OS. Its host port can then be bound to `127.0.0.1`: only the gateway may reach a Plat5 service, and the host port is for your own curls. With `plat5 start -x app` there is no app container (`infra.compose` stays running): `start` maps the name to your machine on the gateway (`extra_hosts: api:host-gateway`), so the app must listen there on the url's port, beyond loopback on Linux.
 
-The template contract for an app's compose file: `plat5 start` runs it with `docker compose -p <project_id> up -d --build --wait` and this env, so it can say `${PLAT5_GATEWAY_URL}`:
+**Reserved compose service names:** Project services in `app.compose` and `infra.compose` cannot share a name with any embedded Plat5 stack service (`gateway`, `control-plane`, `identity`, `audit`, `postgres`, `valkey`, `db-init`, `auth`, `operator`, `operator-audit`, `operator-audit-migrate`, `operator-auth`, `lgtm`, `alloy`); rename any colliding service.
+
+The compose contract for project apps and consoles: `plat5 start` runs them with `docker compose -p <project_id> up -d --build --wait` and this env, so they can reference `${PLAT5_GATEWAY_URL}`:
 
 | Env | |
 |-----|--|
@@ -229,54 +234,34 @@ The template contract for an app's compose file: `plat5 start` runs it with `doc
 | `PLAT5_OPERATOR_CLIENT_ID` | The operator console's OAuth client id (`operator-console`) |
 | `PLAT5_UPSTREAM_SIGNING_PUBLIC_KEY` | Base64url Ed25519 public key when `gateway.upstream_signing: true` |
 
-## Starters
+## Plugins
 
-`--template` takes a first-party name (`go-fiber-api`, `go-topaz-api`, `node-fastify-api`, `bun-effect-api`: the repo `plat5dev/template-<name>`), `owner/repo` on GitHub, or a `.tar.gz` URL. A starter and the consoles (`plat5dev/template-solid-customer-console`, `plat5dev/template-solid-operator-console`) are downloaded as GitHub archives at `--template-ref` (or `PLAT5_TEMPLATE_REF`; default `master`; a branch, tag, or commit), and nothing is cached: each `init` fetches again. `init` prints the commit each came from. With `--sources`, one that has a checkout there is copied from it instead ([contributors](#contributors-run-checkouts)). It refuses a directory that already has any file a starter writes, before writing anything.
+Every service, console, IdP, authorizer, observability pipeline, preset, CI pack, deploy overlay, and recipe is a declarative **plugin** directory with a `plat5.plugin.yml` manifest at its root. First-party plugins in [`plat5dev/registry`](https://github.com/plat5dev/registry) and [`plat5dev/templates`](https://github.com/plat5dev/templates) use the exact same format as community plugins.
 
-From an API starter, `init`:
-
-- copies the starter into `api/`, the customer console into `customer-console/` and the operator console into `operator-console/`, each without its own project files (`plat5.yml`, `plat5.local.yml`, `services/`, `plat5.template.yml`), `.github`, the manifest's `exclude`, or local state (`.git`, `node_modules`, `dist`, `.env`, `*.local`, `*.log`, `.DS_Store`, `data/*.db`), and replaces `{{project_id}}` in each `substitute` file with the project id;
-- writes the starter's config, its `config` file as `plat5.yml` and the service files it lists at the same paths, as they are: the starter owns its kinds, roles (or authorizer) and routes;
-- writes `docker-compose.yml`, which `include:`s each app's compose file, and `plat5.local.yml` with `app.compose: ./docker-compose.yml`, `app.web` the customer console's origin (passed to the gateway as `CORS_ALLOWED_ORIGINS` and to local Auth), `routes:` defaults from the starter manifest if set, and `operator.console` the operator console's compose file and origin;
-- writes `operator.yml`: the operator gateway's local config (polling Plat5's control plane to discover your API's services and routes, with `authorizer.mode: disabled` for local dev; operator [`docs/reference/config.md`](https://github.com/plat5dev/operator/blob/master/docs/reference/config.md)), and names it as `operator.config` in `plat5.local.yml`. `plat5 start`'s operator gateway mounts it as its `CONFIG_FILE`; a deployed operator gateway mounts its own copy with `authorizer.mode: authzen` and the deployment's addresses.
-
-A template's manifest, `plat5.template.yml` at its root. Unknown keys are errors.
-
-```yaml
-name: go-fiber-api
-kind: api                              # api: an API starter; customer-console, operator-console: the consoles
-description: Go + Fiber reference API
-config: plat5.yml                      # api: its plat5.yml; init copies it and the service files it lists
-substitute: [go.mod]                   # files whose {{project_id}} becomes the project id
-routes:                                # optional defaults copied to plat5.local.yml's routes: block
-  permission_separator: ":"            # :, _, ., or - ("_" for Topaz starters)
-  exclude: []                          # routes omitted by plat5 routes generate
-app:
-  compose: docker-compose.yml          # how plat5 start runs it, to the contract above
-  web: http://localhost:3001           # the consoles: its browser origin
-next: [go mod tidy, go run .]          # how to run it yourself with plat5 start -x app
-exclude: [AGENTS.md]                   # paths, from its root, not to copy
-```
-
-The API's service file's `url` names the app's compose service (`http://api:3000`), so `plat5 start` joins it to the Plat5 network ([your app and its url](#your-app-and-its-url)). Each starter's repo root is also a project you can run alone: its own `plat5.yml`, `plat5.local.yml` and `services/`, which `init` writes at the project's root instead of `api/` (less `plat5.local.yml`, which init writes itself).
+- Project composition, slots, and pipeline: [`docs/concepts/composition.md`](docs/concepts/composition.md)
+- Plugin manifest reference (`plat5.plugin.yml`): [`docs/reference/plugin.md`](docs/reference/plugin.md)
+- Registry format (`registry.yml`): [`docs/reference/registry.md`](docs/reference/registry.md)
+- Local config reference (`plat5.local.yml`): [`docs/reference/local-config.md`](docs/reference/local-config.md)
 
 ## Contributors: run checkouts
 
 `source:` builds a module's images from a local checkout instead of pulling them, on the same embedded stack (prod targets: what ships). Keys are the `versions:` keys; a sourced module needs no version.
 
-`plat5 init --sources <dir>` runs every checkout in `<dir>`, each in its repo's folder: it writes `source:` for each of `plat5`, `auth` and `operator` that has one, and copies the starter and the consoles from theirs (`template-<name>`). One without a checkout is its release, and init says so on its line.
+`plat5 init --sources <dir>` resolves `plat5`, `auth`, `operator`, `registry`, and `templates` from sibling checkouts under `<dir>` (writing `source:` entries for runtime repos that exist there, and resolving plugins directly from local checkouts).
 
 ```bash
-# beside the siblings, as plat5's scripts/clone-siblings lays them out
-plat5 init scratch --sources .. --project-id scratch-cli --template go-fiber-api -y
+plat5 init scratch --sources .. --project-id scratch-cli --recipe b2b-saas -y
 cd scratch && plat5 start     # builds, then runs; the first Rust build takes a while
 ```
 
 A CLI built from this checkout with no version flag is a dev build ([`cli:`](#plat5localyml)): it runs any project, so `go build -o plat5 ./cmd/plat5` is all `--sources` needs.
 
-The embedded compose files (`internal/bundle/stack`) track plat5 HEAD, so a `plat5` checkout at HEAD runs as it will ship. For hot reload of one service, use that repo's own dev compose.
+The embedded compose files (`internal/bundle/stack`) track `plat5` HEAD, so a `plat5` checkout at HEAD runs as it will ship. For hot reload of one service, use that repo's own dev compose.
 
-One copy tracks plat5 too: the config schema (`internal/schema`, plat5's `schema/`, for offline `validate`). `--template none`'s files (`internal/cmd/initfiles`) are the CLI's own: its `services/identity.yml` and `services/audit.yml` are `plat5 routes generate`'s output for its `plat5.yml`, and a test checks them against the generator. Two track operator: its local starter config (`internal/cmd/operatorfiles/operator.yml`), which `operator.yml` starts from, and the operator module's compose file (`internal/bundle/stack/operator.yml`), whose env is operator's `compose/docker-compose.yml`'s. Their tests compare them with a `plat5` and an `operator` checkout beside the CLI, and skip without one. So do the tests that init a project from each first-party template checkout beside the CLI.
+Embedded copies tested against sibling checkouts (skipped when siblings aren't present):
+- Config JSON Schemas (`internal/schema/files/` ↔ `plat5/schema/`)
+- Fallback registry index (`internal/registry/fallback_registry.yml` ↔ `registry/registry.yml`)
+- Embedded stack compose files (`internal/bundle/stack/{core,operator,operator-auth}.yml` ↔ `plat5/compose/` & `operator/compose/`)
 
 ## State
 

@@ -41,7 +41,7 @@ fragments:
 	if len(m.Fragments.Services) != 1 || m.Fragments.Services[0].Src != "services/service.yml" || m.Fragments.Services[0].Dest != "services/[[.ServiceName]].yml" {
 		t.Fatalf("services: %+v", m.Fragments.Services)
 	}
-	if !AllowsSlot(TypeIdP, SlotOperatorAuth) || !AllowsSlot(TypeAuthorizer, SlotOperatorAuthZ) || AllowsSlot(TypeService, SlotAuth) {
+	if !AllowsSlot(TypeIdP, SlotOperatorIdP) || !AllowsSlot(TypeAuthorizer, SlotOperatorAuthorizer) || AllowsSlot(TypeService, SlotIdP) {
 		t.Fatal("slot rules mismatch")
 	}
 

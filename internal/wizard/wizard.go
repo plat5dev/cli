@@ -516,9 +516,9 @@ func (m Model) Result() Result {
 		}
 	}
 	slots := map[string][]string{
-		plugin.SlotPreset: {m.preset},
-		plugin.SlotAuth:   {m.auth},
-		plugin.SlotAuthZ:  {m.authz},
+		plugin.SlotPreset:     {m.preset},
+		plugin.SlotIdP:        {m.auth},
+		plugin.SlotAuthorizer: {m.authz},
 	}
 	if len(m.services) > 0 {
 		slots[plugin.SlotService] = append([]string(nil), m.services...)
@@ -532,10 +532,10 @@ func (m Model) Result() Result {
 			slots[plugin.SlotOperatorConsole] = []string{m.operatorConsole}
 		}
 		if m.operatorAuth != "" && m.operatorAuth != "plat5-auth" {
-			slots[plugin.SlotOperatorAuth] = []string{m.operatorAuth}
+			slots[plugin.SlotOperatorIdP] = []string{m.operatorAuth}
 		}
 		if m.operatorAuthZ != "" && m.operatorAuthZ != "disabled" {
-			slots[plugin.SlotOperatorAuthZ] = []string{m.operatorAuthZ}
+			slots[plugin.SlotOperatorAuthorizer] = []string{m.operatorAuthZ}
 		}
 	}
 	if m.observability != "" {

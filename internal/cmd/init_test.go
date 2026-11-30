@@ -64,7 +64,7 @@ func TestInitNoneSlotSemantics(t *testing.T) {
 			"--registry", filepath.Join(root, "registry"),
 			"--version", "plat5=v0.19.0",
 			"--preset", "minimal",
-			"--auth", "none",
+			"--idp", "none",
 			"--operator", "none",
 			"--observability", "none",
 			"-y",
@@ -89,7 +89,7 @@ func TestInitNoneSlotSemantics(t *testing.T) {
 		if f.Versions[config.VersionAuth] != "" || f.Versions[config.VersionOperator] != "" {
 			t.Fatalf("unused auth/operator versions should not be fetched: %+v", f.Versions)
 		}
-		for _, want := range []string{"--auth none", "--operator none", "--observability none"} {
+		for _, want := range []string{"--idp none", "--operator none", "--observability none"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("reproduce output missing %q:\n%s", want, out)
 			}
@@ -100,7 +100,7 @@ func TestInitNoneSlotSemantics(t *testing.T) {
 		}
 	})
 
-	t.Run("operator-enabled-with-operator-auth-none", func(t *testing.T) {
+	t.Run("operator-enabled-with-operator-idp-none", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "op-no-auth")
 		out, err := runNewInit(t,
 			dir,
@@ -109,14 +109,14 @@ func TestInitNoneSlotSemantics(t *testing.T) {
 			"--version", "auth=v0.4.2",
 			"--version", "operator=v0.9.0",
 			"--preset", "minimal",
-			"--operator-auth", "none",
+			"--operator-idp", "none",
 			"-y",
 		)
 		if err != nil {
 			t.Fatalf("init failed: %v\n%s", err, out)
 		}
 		if _, err := os.Stat(filepath.Join(dir, "operator.yml")); err != nil {
-			t.Fatalf("--operator-auth none should still write operator.yml: %v", err)
+			t.Fatalf("--operator-idp none should still write operator.yml: %v", err)
 		}
 		raw, err := os.ReadFile(filepath.Join(dir, config.FileName))
 		if err != nil {
@@ -132,7 +132,7 @@ func TestInitNoneSlotSemantics(t *testing.T) {
 		if f.Operator.Auth == nil || *f.Operator.Auth {
 			t.Fatalf("expected operator.auth=false:\n%s", raw)
 		}
-		if !strings.Contains(out, "--operator-auth none") || strings.Contains(out, "--operator none") {
+		if !strings.Contains(out, "--operator-idp none") || strings.Contains(out, "--operator none") {
 			t.Errorf("unexpected reproduce output:\n%s", out)
 		}
 		// Resolve should fail cleanly telling user to configure operator.idp:
@@ -141,16 +141,16 @@ func TestInitNoneSlotSemantics(t *testing.T) {
 		}
 	})
 
-	t.Run("operator-none-conflicts-with-operator-auth", func(t *testing.T) {
+	t.Run("operator-none-conflicts-with-operator-idp", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "conflict")
 		_, err := runNewInit(t,
 			dir,
 			"--registry", filepath.Join(root, "registry"),
 			"--operator", "none",
-			"--operator-auth", "okta",
+			"--operator-idp", "okta",
 			"-y",
 		)
-		if err == nil || !strings.Contains(err.Error(), "--operator none cannot be combined with --operator-auth") {
+		if err == nil || !strings.Contains(err.Error(), "--operator none cannot be combined with --operator-idp") {
 			t.Fatalf("expected conflict error, got %v", err)
 		}
 	})
@@ -195,7 +195,7 @@ func TestInitSourcesAndOwnerGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	fresh := filepath.Join(filepath.Dir(filepath.Dir(b)), "c", "work")
-	_, err := runNewInit(t, fresh, "--project-id", "scratch", "--registry", filepath.Join(root, "registry"), "--version", "plat5=v0.19.0", "--auth", "none", "--operator", "none", "-y")
+	_, err := runNewInit(t, fresh, "--project-id", "scratch", "--registry", filepath.Join(root, "registry"), "--version", "plat5=v0.19.0", "--idp", "none", "--operator", "none", "-y")
 	if err == nil || !strings.Contains(err.Error(), `project id "scratch" belongs to the project in `+a) {
 		t.Fatalf("expected owner guard error, got %v", err)
 	}
@@ -207,22 +207,22 @@ func TestInitSourcesAndOwnerGuard(t *testing.T) {
 func TestApplyPromptFlagsSlotDisambiguation(t *testing.T) {
 	p1 := &plugin.Plugin{
 		Manifest: plugin.Manifest{Name: "okta"},
-		Slot:     plugin.SlotAuth,
+		Slot:     plugin.SlotIdP,
 		Prompts:  map[string]string{},
 	}
 	p2 := &plugin.Plugin{
 		Manifest: plugin.Manifest{Name: "okta"},
-		Slot:     plugin.SlotOperatorAuth,
+		Slot:     plugin.SlotOperatorIdP,
 		Prompts:  map[string]string{},
 	}
 
 	// Ambiguous plugin name errors cleanly with slot hints.
-	if err := applyPromptFlags([]*plugin.Plugin{p1, p2}, []string{"okta.domain=a.okta.com"}); err == nil || !strings.Contains(err.Error(), "auth.domain") || !strings.Contains(err.Error(), "operator-auth.domain") {
+	if err := applyPromptFlags([]*plugin.Plugin{p1, p2}, []string{"okta.domain=a.okta.com"}); err == nil || !strings.Contains(err.Error(), "idp.domain") || !strings.Contains(err.Error(), "operator-idp.domain") {
 		t.Fatalf("expected ambiguity error, got %v", err)
 	}
 
 	// Slot-qualified keys disambiguate cleanly.
-	if err := applyPromptFlags([]*plugin.Plugin{p1, p2}, []string{"auth.domain=cust.okta.com", "operator-auth.domain=corp.okta.com"}); err != nil {
+	if err := applyPromptFlags([]*plugin.Plugin{p1, p2}, []string{"idp.domain=cust.okta.com", "operator-idp.domain=corp.okta.com"}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if p1.Prompts["domain"] != "cust.okta.com" || p2.Prompts["domain"] != "corp.okta.com" {

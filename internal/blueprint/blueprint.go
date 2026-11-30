@@ -232,7 +232,7 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		permSep = existing.PermissionSep
 	}
 	for _, p := range plugins {
-		if p.Slot == plugin.SlotAuthZ {
+		if p.Slot == plugin.SlotAuthorizer {
 			if p.Manifest.Capabilities.PermissionSeparator != "" {
 				permSep = p.Manifest.Capabilities.PermissionSeparator
 			}
@@ -241,13 +241,10 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 				permSep = sep
 			}
 		}
-		if p.Slot == plugin.SlotService && p.Manifest.Capabilities.PermissionSeparator != "" {
-			permSep = p.Manifest.Capabilities.PermissionSeparator
-		}
 	}
 
-	// Check conflicts & operator requirement early.
-	if err := checkPluginCompatibility(plugins, hasOperator); err != nil {
+	// Check conflicts, operator, and authorizer requirements early.
+	if err := checkPluginCompatibility(plugins, hasOperator, existing); err != nil {
 		return nil, err
 	}
 
@@ -307,10 +304,10 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		}
 	}
 
-	// Check if switching authz on an existing project (warn about manual app code updates).
+	// Check if switching authorizer on an existing project (warn about manual app code updates).
 	if isAdd {
 		for _, p := range ordered {
-			if p.Slot == plugin.SlotAuthZ && p.Manifest.Name != "plat5-rbac" {
+			if p.Slot == plugin.SlotAuthorizer && p.Manifest.Name != "plat5-rbac" {
 				warnings = append(warnings, fmt.Sprintf("switching authorizer to %s on an existing project: review existing services/*.yml and app code permissions", p.Manifest.Name))
 			}
 		}
@@ -362,7 +359,7 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		}
 
 		// 2. Apply fragments.plat5 (unless plugin is in operator-only slot).
-		if len(p.Manifest.Fragments.Plat5) > 0 && p.Slot != plugin.SlotOperatorAuthZ && p.Slot != plugin.SlotOperatorAuth {
+		if len(p.Manifest.Fragments.Plat5) > 0 && p.Slot != plugin.SlotOperatorAuthorizer && p.Slot != plugin.SlotOperatorIdP {
 			rendered, err := renderAny(p.Manifest.Name+":fragments.plat5", p.Manifest.Fragments.Plat5, ctx)
 			if err != nil {
 				return nil, err
@@ -376,7 +373,7 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		}
 
 		// 3. Apply fragments.operator (when operator is enabled).
-		if hasOperator && len(p.Manifest.Fragments.Operator) > 0 && p.Slot != plugin.SlotAuthZ {
+		if hasOperator && len(p.Manifest.Fragments.Operator) > 0 && p.Slot != plugin.SlotAuthorizer {
 			rendered, err := renderAny(p.Manifest.Name+":fragments.operator", p.Manifest.Fragments.Operator, ctx)
 			if err != nil {
 				return nil, err
@@ -391,8 +388,8 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 				}
 			}
 		}
-		// Special case: if an authorizer plugin fills operator-authz AND has operator fragment (or plat5 authorizer).
-		if hasOperator && p.Slot == plugin.SlotOperatorAuthZ && len(p.Manifest.Fragments.Operator) == 0 {
+		// Special case: if an authorizer plugin fills operator-authorizer AND has no operator fragment.
+		if hasOperator && p.Slot == plugin.SlotOperatorAuthorizer && len(p.Manifest.Fragments.Operator) == 0 {
 			if rawAuthz, ok := p.Manifest.Fragments.Plat5["authorizer"]; ok {
 				rendered, err := renderAny(p.Manifest.Name+":operator.authorizer", rawAuthz, ctx)
 				if err != nil {
@@ -413,14 +410,14 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 			}
 		}
 
-		// 4. Apply fragments.local (with operator-auth slot remapping idp → operator.idp).
+		// 4. Apply fragments.local (with operator-idp slot remapping idp → operator.idp).
 		if len(p.Manifest.Fragments.Local) > 0 {
 			rendered, err := renderAny(p.Manifest.Name+":fragments.local", p.Manifest.Fragments.Local, ctx)
 			if err != nil {
 				return nil, err
 			}
 			if patch, ok := rendered.(map[string]any); ok {
-				if p.Slot == plugin.SlotOperatorAuth {
+				if p.Slot == plugin.SlotOperatorIdP {
 					patch = remapLocalIdPToOperator(patch)
 				}
 				// Ensure secret prompt values are never written into plat5.local.yml.
@@ -808,7 +805,7 @@ func baseLocalYML(spec Spec, hasOperator bool) []byte {
 	return []byte(b.String())
 }
 
-func checkPluginCompatibility(plugins []*plugin.Plugin, hasOperator bool) error {
+func checkPluginCompatibility(plugins []*plugin.Plugin, hasOperator bool, existing *ExistingProject) error {
 	singleSlot := map[string]string{}
 	byID := map[string]*plugin.Plugin{}
 	for _, p := range plugins {
@@ -823,7 +820,28 @@ func checkPluginCompatibility(plugins []*plugin.Plugin, hasOperator bool) error 
 			singleSlot[p.Slot] = p.Manifest.Name
 		}
 	}
+	existingHasAuthorizer := false
+	if existing != nil && len(existing.Plat5YML) > 0 {
+		var top map[string]any
+		if err := yaml.Unmarshal(existing.Plat5YML, &top); err == nil {
+			if authz, ok := top["authorizer"]; ok && authz != nil {
+				existingHasAuthorizer = true
+			}
+		}
+	}
 	for _, p := range plugins {
+		if req := p.Manifest.Requires.Authorizer; req != "" {
+			got := singleSlot[plugin.SlotAuthorizer]
+			if existing == nil {
+				if got != req {
+					return fmt.Errorf("%s requires authorizer %q (pass --authorizer %s)", p.Manifest.Name, req, req)
+				}
+			} else if got != "" && got != req {
+				return fmt.Errorf("%s requires authorizer %q (got %q)", p.Manifest.Name, req, got)
+			} else if got == "" && req != "plat5-rbac" && !existingHasAuthorizer {
+				return fmt.Errorf("%s requires authorizer %q (run plat5 add %s first)", p.Manifest.Name, req, req)
+			}
+		}
 		for _, c := range p.Manifest.Conflicts {
 			if c.ID != "" {
 				if _, hit := byID[c.ID]; hit {
@@ -835,7 +853,7 @@ func checkPluginCompatibility(plugins []*plugin.Plugin, hasOperator bool) error 
 					if other == p {
 						continue
 					}
-					if other.Manifest.Type == c.Type && (c.AuthZStyle == "" || other.Manifest.Capabilities.AuthZStyle == c.AuthZStyle) {
+					if other.Manifest.Type == c.Type && (c.AuthorizerStyle == "" || other.Manifest.Capabilities.AuthorizerStyle == c.AuthorizerStyle) {
 						return fmt.Errorf("%s conflicts with %s", p.Manifest.Name, other.Manifest.Name)
 					}
 				}
@@ -847,17 +865,17 @@ func checkPluginCompatibility(plugins []*plugin.Plugin, hasOperator bool) error 
 
 func orderPlugins(in []*plugin.Plugin) []*plugin.Plugin {
 	rank := map[string]int{
-		plugin.SlotPreset:          1,
-		plugin.SlotAuthZ:           2,
-		plugin.SlotService:         3,
-		plugin.SlotAuth:            4,
-		plugin.SlotOperatorAuth:    5,
-		plugin.SlotOperatorAuthZ:   6,
-		plugin.SlotCustomerConsole: 7,
-		plugin.SlotOperatorConsole: 8,
-		plugin.SlotObservability:   9,
-		plugin.SlotCI:              10,
-		plugin.SlotDeploy:          11,
+		plugin.SlotPreset:             1,
+		plugin.SlotAuthorizer:         2,
+		plugin.SlotService:            3,
+		plugin.SlotIdP:                4,
+		plugin.SlotOperatorIdP:        5,
+		plugin.SlotOperatorAuthorizer: 6,
+		plugin.SlotCustomerConsole:    7,
+		plugin.SlotOperatorConsole:    8,
+		plugin.SlotObservability:      9,
+		plugin.SlotCI:                 10,
+		plugin.SlotDeploy:             11,
 	}
 	out := append([]*plugin.Plugin(nil), in...)
 	sort.SliceStable(out, func(i, j int) bool {
@@ -1255,13 +1273,13 @@ func formatReproduceCmd(spec Spec) string {
 	parts := []string{"plat5", "init", spec.ProjectID}
 	slotFlags := []struct{ slot, flag string }{
 		{plugin.SlotPreset, "--preset"},
-		{plugin.SlotAuth, "--auth"},
-		{plugin.SlotAuthZ, "--authz"},
+		{plugin.SlotIdP, "--idp"},
+		{plugin.SlotAuthorizer, "--authorizer"},
 		{plugin.SlotService, "--service"},
 		{plugin.SlotCustomerConsole, "--customer-console"},
 		{plugin.SlotOperatorConsole, "--operator-console"},
-		{plugin.SlotOperatorAuth, "--operator-auth"},
-		{plugin.SlotOperatorAuthZ, "--operator-authz"},
+		{plugin.SlotOperatorIdP, "--operator-idp"},
+		{plugin.SlotOperatorAuthorizer, "--operator-authorizer"},
 		{plugin.SlotObservability, "--observability"},
 		{plugin.SlotCI, "--ci"},
 		{plugin.SlotDeploy, "--deploy"},
@@ -1270,7 +1288,7 @@ func formatReproduceCmd(spec Spec) string {
 		return len(spec.SelectedRefs[slot]) > 0
 	}
 	for _, sf := range slotFlags {
-		if spec.NoOperator && (sf.slot == plugin.SlotOperatorConsole || sf.slot == plugin.SlotOperatorAuth || sf.slot == plugin.SlotOperatorAuthZ) {
+		if spec.NoOperator && (sf.slot == plugin.SlotOperatorConsole || sf.slot == plugin.SlotOperatorIdP || sf.slot == plugin.SlotOperatorAuthorizer) {
 			continue
 		}
 		for _, ref := range spec.SelectedRefs[sf.slot] {
@@ -1279,13 +1297,13 @@ func formatReproduceCmd(spec Spec) string {
 			}
 		}
 	}
-	if spec.NoAuth && !hasSlot(plugin.SlotAuth) {
-		parts = append(parts, "--auth", "none")
+	if spec.NoAuth && !hasSlot(plugin.SlotIdP) {
+		parts = append(parts, "--idp", "none")
 	}
 	if spec.NoOperator {
 		parts = append(parts, "--operator", "none")
-	} else if spec.NoOperatorAuth && !hasSlot(plugin.SlotOperatorAuth) {
-		parts = append(parts, "--operator-auth", "none")
+	} else if spec.NoOperatorAuth && !hasSlot(plugin.SlotOperatorIdP) {
+		parts = append(parts, "--operator-idp", "none")
 	}
 	if spec.NoObservability && !hasSlot(plugin.SlotObservability) {
 		parts = append(parts, "--observability", "none")

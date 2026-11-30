@@ -107,7 +107,7 @@ func TestWizardQuickstartFlowAndBackNav(t *testing.T) {
 		t.Fatal("expected done=true after confirming")
 	}
 	res := m.Result()
-	if res.Dir != "demo-app" || res.Slots[plugin.SlotAuth][0] != "auth0" || res.Slots[plugin.SlotAuthZ][0] != "cerbos" {
+	if res.Dir != "demo-app" || res.Slots[plugin.SlotIdP][0] != "auth0" || res.Slots[plugin.SlotAuthorizer][0] != "cerbos" {
 		t.Fatalf("unexpected result: %+v", res)
 	}
 	if len(res.Slots[plugin.SlotService]) != 2 || len(res.Slots[plugin.SlotCI]) != 1 {
@@ -150,7 +150,7 @@ func TestWizardOperatorNoneAndAuthNone(t *testing.T) {
 	m = sendKey(m, "enter") // ci/deploy
 	m = sendKey(m, "enter") // confirm
 	res := m.Result()
-	if !res.NoOperator || res.Slots[plugin.SlotAuth][0] != "none" || res.Slots[plugin.SlotObservability][0] != "none" {
+	if !res.NoOperator || res.Slots[plugin.SlotIdP][0] != "none" || res.Slots[plugin.SlotObservability][0] != "none" {
 		t.Fatalf("unexpected none result: %+v", res)
 	}
 
@@ -175,7 +175,7 @@ func TestWizardOperatorNoneAndAuthNone(t *testing.T) {
 	m2 = sendKey(m2, "enter") // ci/deploy
 	m2 = sendKey(m2, "enter") // confirm
 	res2 := m2.Result()
-	if res2.NoOperator || len(res2.Slots[plugin.SlotOperatorAuth]) != 1 || res2.Slots[plugin.SlotOperatorAuth][0] != "none" {
+	if res2.NoOperator || len(res2.Slots[plugin.SlotOperatorIdP]) != 1 || res2.Slots[plugin.SlotOperatorIdP][0] != "none" {
 		t.Fatalf("unexpected operator-auth=none result: %+v", res2)
 	}
 }

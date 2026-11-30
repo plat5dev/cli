@@ -32,17 +32,17 @@ const (
 
 // Project slots where plugins attach.
 const (
-	SlotPreset          = "preset"
-	SlotAuth            = "auth"
-	SlotAuthZ           = "authz"
-	SlotService         = "service"
-	SlotCustomerConsole = "customer-console"
-	SlotOperatorConsole = "operator-console"
-	SlotOperatorAuth    = "operator-auth"
-	SlotOperatorAuthZ   = "operator-authz"
-	SlotObservability   = "observability"
-	SlotCI              = "ci"
-	SlotDeploy          = "deploy"
+	SlotPreset             = "preset"
+	SlotIdP                = "idp"
+	SlotAuthorizer         = "authorizer"
+	SlotService            = "service"
+	SlotCustomerConsole    = "customer-console"
+	SlotOperatorConsole    = "operator-console"
+	SlotOperatorIdP        = "operator-idp"
+	SlotOperatorAuthorizer = "operator-authorizer"
+	SlotObservability      = "observability"
+	SlotCI                 = "ci"
+	SlotDeploy             = "deploy"
 )
 
 var validTypes = map[string]bool{
@@ -86,23 +86,23 @@ type Manifest struct {
 
 // Requires declares compatibility prerequisites.
 type Requires struct {
-	Kinds      []string `yaml:"kinds"`
-	AuthZ      string   `yaml:"authz"`
-	AuthZStyle string   `yaml:"authz_style"`
-	Operator   bool     `yaml:"operator"`
+	Kinds           []string `yaml:"kinds"`
+	Authorizer      string   `yaml:"authorizer"`
+	AuthorizerStyle string   `yaml:"authorizer_style"`
+	Operator        bool     `yaml:"operator"`
 }
 
 // Conflict declares an explicit incompatibility.
 type Conflict struct {
-	ID         string `yaml:"id"`
-	Type       string `yaml:"type"`
-	AuthZStyle string `yaml:"authz_style"`
+	ID              string `yaml:"id"`
+	Type            string `yaml:"type"`
+	AuthorizerStyle string `yaml:"authorizer_style"`
 }
 
 // Capabilities declares traits exposed to downstream layers.
 type Capabilities struct {
 	PermissionSeparator string `yaml:"permission_separator"`
-	AuthZStyle          string `yaml:"authz_style"`
+	AuthorizerStyle     string `yaml:"authorizer_style"`
 	DevSeed             bool   `yaml:"dev_seed"`
 }
 
@@ -388,9 +388,9 @@ func DefaultSlot(typ string) string {
 	case TypePreset:
 		return SlotPreset
 	case TypeIdP:
-		return SlotAuth
+		return SlotIdP
 	case TypeAuthorizer:
-		return SlotAuthZ
+		return SlotAuthorizer
 	case TypeService:
 		return SlotService
 	case TypeCustomerConsole:
@@ -413,10 +413,10 @@ func AllowsSlot(typ, slot string) bool {
 	if DefaultSlot(typ) == slot {
 		return true
 	}
-	if typ == TypeIdP && slot == SlotOperatorAuth {
+	if typ == TypeIdP && slot == SlotOperatorIdP {
 		return true
 	}
-	if typ == TypeAuthorizer && slot == SlotOperatorAuthZ {
+	if typ == TypeAuthorizer && slot == SlotOperatorAuthorizer {
 		return true
 	}
 	return false
@@ -424,7 +424,7 @@ func AllowsSlot(typ, slot string) bool {
 
 // Noise and metadata never copied from a plugin directory.
 var noise = []string{".git", "node_modules", "dist", ".env", ".env.local", "*.local", ".DS_Store", "*.log"}
-var rootMeta = []string{ManifestName, "plat5.template.yml", "plat5.yml", "plat5.local.yml", "services", "data/*.db", "data/*.db-*"}
+var rootMeta = []string{ManifestName, "plat5.yml", "plat5.local.yml", "services", "data/*.db", "data/*.db-*"}
 
 // IsExcluded reports whether a plugin-relative path should be skipped when copying files.
 func (p *Plugin) IsExcluded(rel string) bool {

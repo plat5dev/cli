@@ -36,7 +36,7 @@ func newAddCmd() *cobra.Command {
 or local directory to an existing Plat5 project.
 
   plat5 add go-fiber-service --as orders
-  plat5 add cerbos --slot operator-authz
+  plat5 add cerbos --slot operator-authorizer
   plat5 add grafana-cloud
   plat5 add github-actions --dry-run`,
 		Args: cobra.ExactArgs(1),
@@ -45,7 +45,7 @@ or local directory to an existing Plat5 project.
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&opts.slot, "slot", "", "Target slot (e.g. operator-auth, operator-authz; default inferred from plugin type)")
+	f.StringVar(&opts.slot, "slot", "", "Target slot (e.g. operator-idp, operator-authorizer; default inferred from plugin type)")
 	f.StringVar(&opts.asName, "as", "", "Custom service name for type: service plugins (e.g. --as orders)")
 	f.StringArrayVar(&opts.setPairs, "set", nil, "Set a plugin prompt value: key=value or plugin.key=value (repeatable)")
 	f.StringVar(&opts.sourcesDir, "sources", "", "Resolve first-party repos from local checkouts in this directory")

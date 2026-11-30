@@ -6,7 +6,7 @@ This doc defines the rules for `plat5 init`, `plat5 add`, plugins, and registrie
 
 - **`kinds`** — reserved exclusively for Plat5's resource hierarchy (`organization`, `project`, `environment`) in `plat5.yml`.
 - **`type`** — what a plugin *is* in `plat5.plugin.yml` and `registry.yml` (`preset`, `idp`, `authorizer`, `service`, `customer-console`, `operator-console`, `observability`, `ci`, `deploy`, `recipe`).
-- **`slot`** — where a plugin attaches in a project (e.g. a `type: idp` plugin can fill either the `auth` slot or the `operator-auth` slot; a `type: authorizer` plugin can fill `authz` or `operator-authz`).
+- **`slot`** — where a plugin attaches in a project (e.g. a `type: idp` plugin can fill either the `idp` slot or the `operator-idp` slot; a `type: authorizer` plugin can fill `authorizer` or `operator-authorizer`).
 
 ## Principles
 
@@ -43,13 +43,13 @@ A project `Spec` attaches plugins to orthogonal slots:
 | Slot | Accepts plugin `type` | Cardinality | Role |
 |------|-----------------------|-------------|------|
 | `preset` | `preset` | 0..1 | Base `plat5.yml`: hierarchy (`kinds`), default RBAC `roles`, `rate_limits`, `deletion_grace`, `policy_claims` |
-| `auth` | `idp` | 0..1 (default `plat5-auth`) | Customer authentication (`modules.auth` or `idp:` block, optional local IdP container) |
-| `authz` | `authorizer` | 0..1 (default `plat5-rbac`) | Customer authorization (built-in RBAC or external AuthZEN 1.0 PDP + starter policies) |
+| `idp` | `idp` | 0..1 (default `plat5-auth`) | Customer authentication (`modules.auth` or `idp:` block, optional local IdP container) |
+| `authorizer` | `authorizer` | 0..1 (default `plat5-rbac`) | Customer authorization (built-in RBAC or external AuthZEN 1.0 PDP + starter policies) |
 | `service` | `service` | **0..N** | Application APIs and plug-and-play domain slices (`services/<name>.yml`, `<name>/`, compose include, optional roles/permissions/operator routes) |
 | `customer-console` | `customer-console` | 0..1 | Customer UI (`customer-console/`, compose file, `app.web`) |
 | `operator-console` | `operator-console` | 0..1 | Operator UI (`operator-console/`, compose file, `operator.console`) |
-| `operator-auth` | `idp` | 0..1 | Operator authentication (`operator.idp:`) |
-| `operator-authz` | `authorizer` | 0..1 | Operator authorization (`operator.yml` `authorizer:`) |
+| `operator-idp` | `idp` | 0..1 | Operator authentication (`operator.idp:`) |
+| `operator-authorizer` | `authorizer` | 0..1 | Operator authorization (`operator.yml` `authorizer:`) |
 | `observability` | `observability` | 0..1 (default `local-lgtm`) | Telemetry pipeline (`local-lgtm`, `grafana-cloud`, OTLP vendor, or `none`) |
 | `ci` | `ci` | 0..N | Additive CI workflows (GitHub Actions, GitLab CI, Docker build/push) |
 | `deploy` | `deploy` | 0..N | Additive deployment assets (environment overlays, Helm, Kustomize, ArgoCD) |

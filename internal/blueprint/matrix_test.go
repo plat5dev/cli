@@ -132,9 +132,9 @@ func TestCombinatorialInitMatrix(t *testing.T) {
 				name := pr + "/" + au + "/" + az
 				t.Run(name, func(t *testing.T) {
 					pPreset := mustLoad(t, res, pr, plugin.SlotPreset, "", nil)
-					pAuth := mustLoad(t, res, au, plugin.SlotAuth, "", nil)
+					pAuth := mustLoad(t, res, au, plugin.SlotIdP, "", nil)
 					pAuth.Prompts = samplePrompts(pAuth)
-					pAuthZ := mustLoad(t, res, az, plugin.SlotAuthZ, "", nil)
+					pAuthZ := mustLoad(t, res, az, plugin.SlotAuthorizer, "", nil)
 					pAuthZ.Prompts = samplePrompts(pAuthZ)
 
 					var secrets []string
@@ -182,7 +182,11 @@ func TestCombinatorialInitMatrix(t *testing.T) {
 						secrets = append(secrets, pObs.Prompts[pm.Key])
 					}
 				}
-				plan, err := Build(baseSpec, []*plugin.Plugin{pPreset, pSvc, pObs, pCust, pOp}, nil)
+				plugins := []*plugin.Plugin{pPreset, pSvc, pObs, pCust, pOp}
+				if svc == "go-topaz-documents-api" {
+					plugins = append(plugins, mustLoad(t, res, "topaz", plugin.SlotAuthorizer, "", nil))
+				}
+				plan, err := Build(baseSpec, plugins, nil)
 				if err != nil {
 					t.Fatalf("Build(%s): %v", name, err)
 				}
@@ -279,12 +283,12 @@ func TestDay2AddMatrix(t *testing.T) {
 		slot string
 		as   string
 	}{
-		{"add-auth0", "auth0", plugin.SlotAuth, ""},
-		{"add-okta-operator", "okta", plugin.SlotOperatorAuth, ""},
-		{"add-keycloak", "keycloak", plugin.SlotAuth, ""},
-		{"add-cerbos", "cerbos", plugin.SlotAuthZ, ""},
-		{"add-cerbos-operator", "cerbos", plugin.SlotOperatorAuthZ, ""},
-		{"add-topaz", "topaz", plugin.SlotAuthZ, ""},
+		{"add-auth0", "auth0", plugin.SlotIdP, ""},
+		{"add-okta-operator", "okta", plugin.SlotOperatorIdP, ""},
+		{"add-keycloak", "keycloak", plugin.SlotIdP, ""},
+		{"add-cerbos", "cerbos", plugin.SlotAuthorizer, ""},
+		{"add-cerbos-operator", "cerbos", plugin.SlotOperatorAuthorizer, ""},
+		{"add-topaz", "topaz", plugin.SlotAuthorizer, ""},
 		{"add-grafana-cloud", "grafana-cloud", plugin.SlotObservability, ""},
 		{"add-custom-otlp", "custom-otlp", plugin.SlotObservability, ""},
 		{"add-github-actions", "github-actions", plugin.SlotCI, ""},

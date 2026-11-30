@@ -17,10 +17,10 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// appModule and infraModule are -x app and -x infra.
+// excludeApp and excludeInfra are project compose layers skipped via -x app / -x infra.
 const (
-	appModule   = "app"
-	infraModule = "infra"
+	excludeApp   = "app"
+	excludeInfra = "infra"
 )
 
 var (
@@ -65,7 +65,7 @@ there on the url's port (beyond loopback on Linux).
 }
 
 func init() {
-	startCmd.Flags().StringSliceVarP(&startExclude, "exclude", "x", nil, "Skip modules for this run: auth, observability, operator, infra, app")
+	startCmd.Flags().StringSliceVarP(&startExclude, "exclude", "x", nil, "Skip CLI modules (auth, observability, operator) or project compose layers (infra, app) for this run")
 	startCmd.Flags().DurationVar(&startWait, "wait", 10*time.Minute, "How long to wait for the stack to be healthy")
 	startCmd.Flags().BoolVarP(&startVerbose, "verbose", "v", false, "Show docker compose's pull, build, and container output (otherwise it goes to a log file)")
 }
@@ -94,9 +94,9 @@ func runStart(cmd *cobra.Command, args []string) error {
 	var exclude []string
 	for _, x := range startExclude {
 		switch x {
-		case appModule:
+		case excludeApp:
 			skipApp = true
-		case infraModule:
+		case excludeInfra:
 			skipInfra = true
 		default:
 			exclude = append(exclude, x)

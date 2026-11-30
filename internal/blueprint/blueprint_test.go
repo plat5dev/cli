@@ -51,17 +51,17 @@ func TestMatrixBuildAndValidate(t *testing.T) {
 	t.Run("enterprise + auth0 + cerbos + go-fiber + okta-op + grafana-cloud + ci + overlays", func(t *testing.T) {
 		plugins := []*plugin.Plugin{
 			mustLoad(t, res, "enterprise", plugin.SlotPreset, "", nil),
-			mustLoad(t, res, "auth0", plugin.SlotAuth, "", map[string]string{
+			mustLoad(t, res, "auth0", plugin.SlotIdP, "", map[string]string{
 				"domain": "acme.us.auth0.com", "audience": "https://api.acme.com", "client_id": "spa123",
 			}),
-			mustLoad(t, res, "cerbos", plugin.SlotAuthZ, "", nil),
+			mustLoad(t, res, "cerbos", plugin.SlotAuthorizer, "", nil),
 			mustLoad(t, res, "go-fiber-tasks-api", plugin.SlotService, "api", nil),
 			mustLoad(t, res, "solid-customer-console", plugin.SlotCustomerConsole, "", nil),
 			mustLoad(t, res, "solid-operator-console", plugin.SlotOperatorConsole, "", nil),
-			mustLoad(t, res, "okta", plugin.SlotOperatorAuth, "", map[string]string{
+			mustLoad(t, res, "okta", plugin.SlotOperatorIdP, "", map[string]string{
 				"issuer": "https://acme.okta.com/oauth2/default", "audience": "plat5-op", "client_id": "op123",
 			}),
-			mustLoad(t, res, "cerbos", plugin.SlotOperatorAuthZ, "", nil),
+			mustLoad(t, res, "cerbos", plugin.SlotOperatorAuthorizer, "", nil),
 			mustLoad(t, res, "grafana-cloud", plugin.SlotObservability, "", map[string]string{
 				"otlp_endpoint": "https://otlp.grafana.net/otlp", "instance_id": "12345", "api_token": "glc_supersecret",
 			}),
@@ -120,7 +120,7 @@ func TestMatrixBuildAndValidate(t *testing.T) {
 	t.Run("saas + topaz + bun-effect adapts permission_separator to underscore", func(t *testing.T) {
 		plugins := []*plugin.Plugin{
 			mustLoad(t, res, "saas", plugin.SlotPreset, "", nil),
-			mustLoad(t, res, "topaz", plugin.SlotAuthZ, "", nil),
+			mustLoad(t, res, "topaz", plugin.SlotAuthorizer, "", nil),
 			mustLoad(t, res, "bun-effect-tasks-api", plugin.SlotService, "api", nil),
 		}
 		plan, err := Build(baseSpec, plugins, nil)
@@ -281,7 +281,7 @@ func TestRegistryPluginWiringFixes(t *testing.T) {
 	}
 
 	// 2. custom-authzen wires token_env only when token is set AND propagates separator="_" to plat5.yml & identity.yml.
-	azWithTok := mustLoad(t, res, "custom-authzen", plugin.SlotAuthZ, "", map[string]string{
+	azWithTok := mustLoad(t, res, "custom-authzen", plugin.SlotAuthorizer, "", map[string]string{
 		"url":       "https://pdp.example.com",
 		"separator": "_",
 		"token":     "pdp_secret_token_42",
@@ -299,7 +299,7 @@ func TestRegistryPluginWiringFixes(t *testing.T) {
 		t.Fatalf("custom-authzen separator '_' should propagate to plat5.yml and identity.yml:\n%s\n---\n%s", p5, idYML)
 	}
 
-	azNoTok := mustLoad(t, res, "custom-authzen", plugin.SlotAuthZ, "", map[string]string{
+	azNoTok := mustLoad(t, res, "custom-authzen", plugin.SlotAuthorizer, "", map[string]string{
 		"url":       "https://pdp.example.com",
 		"separator": ":",
 	})
@@ -324,14 +324,20 @@ func TestRegistryPluginWiringFixes(t *testing.T) {
 		t.Fatalf("github-actions workflow should include control_plane_url:\n%s", wf)
 	}
 
-	// 4. go-topaz-documents-api conflicts with topaz authorizer plugin to prevent duplicate topaz containers.
+	// 4. go-topaz-documents-api requires the topaz authorizer plugin and composes with it cleanly.
 	_, err = Build(baseSpec, []*plugin.Plugin{
 		mustLoad(t, res, "saas", plugin.SlotPreset, "", nil),
-		mustLoad(t, res, "topaz", plugin.SlotAuthZ, "", nil),
 		mustLoad(t, res, "go-topaz-documents-api", plugin.SlotService, "api", nil),
 	}, nil)
-	if err == nil || !strings.Contains(err.Error(), "conflicts with topaz") {
-		t.Fatalf("expected conflict between go-topaz-documents-api and topaz, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), `requires authorizer "topaz"`) {
+		t.Fatalf("expected requires authorizer topaz error, got %v", err)
+	}
+	if _, err := Build(baseSpec, []*plugin.Plugin{
+		mustLoad(t, res, "saas", plugin.SlotPreset, "", nil),
+		mustLoad(t, res, "topaz", plugin.SlotAuthorizer, "", nil),
+		mustLoad(t, res, "go-topaz-documents-api", plugin.SlotService, "api", nil),
+	}, nil); err != nil {
+		t.Fatalf("go-topaz-documents-api with topaz authorizer: %v", err)
 	}
 
 	// 5. Bare service starters mount cleanly at /<ServiceName> alongside a tasks API,

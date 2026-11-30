@@ -24,29 +24,29 @@ const (
 )
 
 type initOptions struct {
-	recipe          string
-	preset          string
-	services        []string
-	auth            string
-	authz           string
-	operator        string
-	operatorAuth    string
-	operatorAuthZ   string
-	customerConsole string
-	operatorConsole string
-	observability   string
-	ci              []string
-	deploy          []string
-	set             []string
-	registrySrc     string
-	ref             string
-	sourcesDir      string
-	projectID       string
-	versions        []string
-	yes             bool
-	force           bool
-	dryRun          bool
-	noVerify        bool
+	recipe             string
+	preset             string
+	services           []string
+	idp                string
+	authorizer         string
+	operator           string
+	operatorIdP        string
+	operatorAuthorizer string
+	customerConsole    string
+	operatorConsole    string
+	observability      string
+	ci                 []string
+	deploy             []string
+	set                []string
+	registrySrc        string
+	ref                string
+	sourcesDir         string
+	projectID          string
+	versions           []string
+	yes                bool
+	force              bool
+	dryRun             bool
+	noVerify           bool
 }
 
 func newInitCmd() *cobra.Command {
@@ -63,19 +63,19 @@ wizard, or pass flags directly to script any stack:
   plat5 init my-app
   plat5 init my-app -y
   plat5 init my-app --recipe quickstart -y
-  plat5 init my-app --recipe b2b-saas --auth okta --authz cerbos -y
+  plat5 init my-app --recipe b2b-saas --idp okta --authorizer cerbos -y
   plat5 init my-app --service go-fiber-service:orders --service bun-effect-service:billing -y
-  plat5 init my-app --preset minimal --auth none --operator none --observability none -y
+  plat5 init my-app --preset minimal --idp none --operator none --observability none -y
 
 Every optional layer accepts "none" to turn it off explicitly:
 
-  --auth none              disable local Plat5 Auth (configure idp: in plat5.local.yml)
-  --operator none          disable the entire operator plane (no operator.yml or console)
-  --operator-auth none     keep the operator plane on, without local operator-auth
-  --operator-authz none    keep operator authorizer disabled (dev mode)
-  --observability none     disable local Grafana/LGTM and Alloy
-  --customer-console none  omit the customer console
-  --operator-console none  omit the operator console
+  --idp none                 disable local Plat5 Auth (configure idp: in plat5.local.yml)
+  --operator none            disable the entire operator plane (no operator.yml or console)
+  --operator-idp none        keep the operator plane on, without local operator-auth
+  --operator-authorizer none keep operator authorizer disabled (dev mode)
+  --observability none       disable local Grafana/LGTM and Alloy
+  --customer-console none    omit the customer console
+  --operator-console none    omit the operator console
 
 Plugins are resolved from configured registries (default: plat5dev/registry),
 owner/repo//subdir@ref, git URLs, .tar.gz URLs, or local directories. Add more
@@ -90,14 +90,14 @@ templates from sibling checkouts in that directory.`,
 	}
 
 	f := cmd.Flags()
-	f.StringVar(&opts.recipe, "recipe", "", "Named starter recipe from a registry (e.g. quickstart, b2b-saas, enterprise-sso)")
+	f.StringVar(&opts.recipe, "recipe", "", "Named recipe from a registry or repo (e.g. quickstart, b2b-saas, enterprise-sso)")
 	f.StringVar(&opts.preset, "preset", "", "Hierarchy & access preset (minimal, saas, enterprise, public)")
 	f.StringArrayVar(&opts.services, "service", nil, "Add a type: service plugin (repeatable; optional :name alias, e.g. go-fiber-service:orders)")
-	f.StringVar(&opts.auth, "auth", "", "Customer auth IdP plugin (plat5-auth, auth0, okta, keycloak, custom-oidc, or none)")
-	f.StringVar(&opts.authz, "authz", "", "Customer authorizer plugin (plat5-rbac, cerbos, topaz, custom-authzen)")
+	f.StringVar(&opts.idp, "idp", "", "Customer IdP plugin (plat5-auth, auth0, okta, keycloak, custom-oidc, or none)")
+	f.StringVar(&opts.authorizer, "authorizer", "", "Customer authorizer plugin (plat5-rbac, cerbos, topaz, custom-authzen)")
 	f.StringVar(&opts.operator, "operator", "", "Operator plane (enabled or none)")
-	f.StringVar(&opts.operatorAuth, "operator-auth", "", "Operator IdP plugin (plat5-auth, okta, auth0, custom-oidc, or none)")
-	f.StringVar(&opts.operatorAuthZ, "operator-authz", "", "Operator authorizer plugin (cerbos, topaz, custom-authzen, or none)")
+	f.StringVar(&opts.operatorIdP, "operator-idp", "", "Operator IdP plugin (plat5-auth, okta, auth0, custom-oidc, or none)")
+	f.StringVar(&opts.operatorAuthorizer, "operator-authorizer", "", "Operator authorizer plugin (cerbos, topaz, custom-authzen, or none)")
 	f.StringVar(&opts.customerConsole, "customer-console", "", "Customer console plugin (solid-customer-console, owner/repo, or none)")
 	f.StringVar(&opts.operatorConsole, "operator-console", "", "Operator console plugin (solid-operator-console, owner/repo, or none)")
 	f.StringVar(&opts.observability, "observability", "", "Observability plugin (local-lgtm, grafana-cloud, custom-otlp, or none)")
@@ -105,7 +105,7 @@ templates from sibling checkouts in that directory.`,
 	f.StringArrayVar(&opts.deploy, "deploy", nil, "Deploy / overlay plugin (repeatable, e.g. env-overlays)")
 	f.StringArrayVar(&opts.set, "set", nil, "Set a plugin prompt value: plugin.key=value or slot.key=value (repeatable)")
 	f.StringVar(&opts.registrySrc, "registry", "", "Override the default registry source (owner/repo or local dir)")
-	f.StringVar(&opts.ref, "ref", "", "Git ref of downloaded plugins/templates (default master; or PLAT5_TEMPLATE_REF)")
+	f.StringVar(&opts.ref, "ref", "", "Git ref of downloaded plugins (default master)")
 	f.StringVar(&opts.sourcesDir, "sources", "", "Resolve first-party repos from sibling checkouts in this directory (plat5, auth, operator, registry, templates)")
 	f.StringVar(&opts.projectID, "project-id", "", "Project id written to plat5.local.yml (default: the directory's name)")
 	f.StringArrayVar(&opts.versions, "version", nil, "Pin an image: plat5=v0.20.0 (repeatable; default the latest tag)")
@@ -118,8 +118,8 @@ templates from sibling checkouts in that directory.`,
 
 func hasSelectionFlags(cmd *cobra.Command) bool {
 	for _, name := range []string{
-		"recipe", "preset", "service", "auth", "authz", "operator",
-		"operator-auth", "operator-authz", "customer-console", "operator-console",
+		"recipe", "preset", "service", "idp", "authorizer", "operator",
+		"operator-idp", "operator-authorizer", "customer-console", "operator-console",
 		"observability", "ci", "deploy", "set", "dry-run",
 	} {
 		if cmd.Flags().Changed(name) {
@@ -159,7 +159,7 @@ func runInit(cmd *cobra.Command, args []string, opts *initOptions) error {
 	res := &registry.Resolver{
 		SourcesDir:       absIfSet(opts.sourcesDir),
 		RegistryOverride: opts.registrySrc,
-		Ref:              firstNonEmpty(opts.ref, strings.TrimSpace(os.Getenv("PLAT5_TEMPLATE_REF"))),
+		Ref:              opts.ref,
 	}
 
 	if !opts.yes && prompt.Interactive() && !hasSelectionFlags(cmd) {
@@ -187,11 +187,11 @@ func runInit(cmd *cobra.Command, args []string, opts *initOptions) error {
 		return err
 	}
 	if noOperator {
-		if !isNoneOrDisabled(opts.operatorAuth) {
-			return fmt.Errorf("--operator none cannot be combined with --operator-auth %s", opts.operatorAuth)
+		if !isNoneOrDisabled(opts.operatorIdP) {
+			return fmt.Errorf("--operator none cannot be combined with --operator-idp %s", opts.operatorIdP)
 		}
-		if !isNoneOrDisabled(opts.operatorAuthZ) {
-			return fmt.Errorf("--operator none cannot be combined with --operator-authz %s", opts.operatorAuthZ)
+		if !isNoneOrDisabled(opts.operatorAuthorizer) {
+			return fmt.Errorf("--operator none cannot be combined with --operator-authorizer %s", opts.operatorAuthorizer)
 		}
 		if !isNoneOrDisabled(opts.operatorConsole) {
 			return fmt.Errorf("--operator none cannot be combined with --operator-console %s", opts.operatorConsole)
@@ -207,17 +207,17 @@ func runInit(cmd *cobra.Command, args []string, opts *initOptions) error {
 	if opts.preset != "" {
 		slots[plugin.SlotPreset] = []string{opts.preset}
 	}
-	if opts.auth != "" {
-		slots[plugin.SlotAuth] = []string{opts.auth}
+	if opts.idp != "" {
+		slots[plugin.SlotIdP] = []string{opts.idp}
 	}
-	if opts.authz != "" {
-		slots[plugin.SlotAuthZ] = []string{opts.authz}
+	if opts.authorizer != "" {
+		slots[plugin.SlotAuthorizer] = []string{opts.authorizer}
 	}
-	if opts.operatorAuth != "" {
-		slots[plugin.SlotOperatorAuth] = []string{opts.operatorAuth}
+	if opts.operatorIdP != "" {
+		slots[plugin.SlotOperatorIdP] = []string{opts.operatorIdP}
 	}
-	if opts.operatorAuthZ != "" {
-		slots[plugin.SlotOperatorAuthZ] = []string{opts.operatorAuthZ}
+	if opts.operatorAuthorizer != "" {
+		slots[plugin.SlotOperatorAuthorizer] = []string{opts.operatorAuthorizer}
 	}
 	if opts.customerConsole != "" {
 		slots[plugin.SlotCustomerConsole] = []string{opts.customerConsole}
@@ -291,17 +291,17 @@ func executeBlueprintInit(res *registry.Resolver, opts *initOptions, dir, recipe
 	}
 	if noOperator {
 		delete(slots, plugin.SlotOperatorConsole)
-		delete(slots, plugin.SlotOperatorAuth)
-		delete(slots, plugin.SlotOperatorAuthZ)
+		delete(slots, plugin.SlotOperatorIdP)
+		delete(slots, plugin.SlotOperatorAuthorizer)
 	}
 
 	slotIsNone := func(slot string) bool {
 		refs := slots[slot]
 		return len(refs) == 1 && strings.EqualFold(strings.TrimSpace(refs[0]), "none")
 	}
-	noAuth := slotIsNone(plugin.SlotAuth)
+	noAuth := slotIsNone(plugin.SlotIdP)
 	noObservability := slotIsNone(plugin.SlotObservability)
-	noOperatorAuth := !noOperator && slotIsNone(plugin.SlotOperatorAuth)
+	noOperatorAuth := !noOperator && slotIsNone(plugin.SlotOperatorIdP)
 
 	// Resolve all selected plugins.
 	var plugins []*plugin.Plugin
@@ -314,8 +314,8 @@ func executeBlueprintInit(res *registry.Resolver, opts *initOptions, dir, recipe
 	for slot, refs := range slots {
 		for _, rawRef := range refs {
 			rawRef = strings.TrimSpace(rawRef)
-			if rawRef == "" || strings.EqualFold(rawRef, "none") || (slot == plugin.SlotOperatorAuthZ && strings.EqualFold(rawRef, "disabled")) {
-				if strings.EqualFold(rawRef, "none") && (slot == plugin.SlotAuth || slot == plugin.SlotObservability || slot == plugin.SlotOperatorAuth || slot == plugin.SlotCustomerConsole || slot == plugin.SlotOperatorConsole || slot == plugin.SlotOperatorAuthZ) {
+			if rawRef == "" || strings.EqualFold(rawRef, "none") || (slot == plugin.SlotOperatorAuthorizer && strings.EqualFold(rawRef, "disabled")) {
+				if strings.EqualFold(rawRef, "none") && (slot == plugin.SlotIdP || slot == plugin.SlotObservability || slot == plugin.SlotOperatorIdP || slot == plugin.SlotCustomerConsole || slot == plugin.SlotOperatorConsole || slot == plugin.SlotOperatorAuthorizer) {
 					selectedRefs[slot] = append(selectedRefs[slot], "none")
 				}
 				continue
@@ -356,10 +356,10 @@ func executeBlueprintInit(res *registry.Resolver, opts *initOptions, dir, recipe
 	customerUsesLocalAuth := !noAuth
 	operatorUsesLocalAuth := !noOperator && !noOperatorAuth
 	for _, p := range plugins {
-		if p.Slot == plugin.SlotAuth && p.Manifest.Name != "plat5-auth" && !p.Manifest.Capabilities.DevSeed {
+		if p.Slot == plugin.SlotIdP && p.Manifest.Name != "plat5-auth" && !p.Manifest.Capabilities.DevSeed {
 			customerUsesLocalAuth = false
 		}
-		if p.Slot == plugin.SlotOperatorAuth && p.Manifest.Name != "plat5-auth" && !p.Manifest.Capabilities.DevSeed {
+		if p.Slot == plugin.SlotOperatorIdP && p.Manifest.Name != "plat5-auth" && !p.Manifest.Capabilities.DevSeed {
 			operatorUsesLocalAuth = false
 		}
 	}

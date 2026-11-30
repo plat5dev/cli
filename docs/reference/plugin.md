@@ -111,8 +111,8 @@ next:
 | `type` | Slot(s) | Cardinality | Default `target` | Notes |
 |--------|---------|-------------|------------------|-------|
 | `preset` | `preset` | 0..1 | *(no files copied)* | Contributes base `plat5.yml` (`kinds`, `roles`, `rate_limits`) and `plat5.local.yml` overrides |
-| `idp` | `auth`, `operator-auth` | 0..1 per slot | `idp` | Customer or operator authentication |
-| `authorizer` | `authz`, `operator-authz` | 0..1 per slot | `authorizer` | Built-in RBAC or external AuthZEN 1.0 PDP |
+| `idp` | `idp`, `operator-idp` | 0..1 per slot | `idp` | Customer or operator authentication |
+| `authorizer` | `authorizer`, `operator-authorizer` | 0..1 per slot | `authorizer` | Built-in RBAC or external AuthZEN 1.0 PDP |
 | `service` | `service` | **0..N** | `[[.ServiceName]]` | Application API or plug-and-play DDD slice (`services/<name>.yml` + Compose service) |
 | `customer-console` | `customer-console` | 0..1 | `customer-console` | Requires `app.compose` and `app.web` |
 | `operator-console` | `operator-console` | 0..1 | `operator-console` | Requires `app.compose` and `app.web` |
@@ -128,20 +128,20 @@ next:
 | Field | Type | Rule |
 |-------|------|------|
 | `kinds` | `[]string` | Every listed Plat5 kind name (e.g. `[organization, project]`) must exist in `plat5.yml`. |
-| `authz` | string | `rbac`, `authzen`, or `any` (default `any`). |
-| `authz_style` | string | Optional: `rbac`, `abac`, `rebac`, or `any`. |
+| `authorizer` | string | Required customer authorizer plugin ID (e.g. `topaz`). Enforced at `init` and `add`. |
+| `authorizer_style` | string | Optional: `rbac`, `abac`, `rebac`, or `any`. |
 | `operator` | bool | When `true`, requires the operator module to be enabled. |
 
 ### `conflicts`
 
-List of `{ id: "<name>" }` or `{ type: "<type>", authz_style: "<style>" }` rules that fail fast during Stage 2 (`Check`) with a clear explanation.
+List of `{ id: "<name>" }` or `{ type: "<type>", authorizer_style: "<style>" }` rules that fail fast during Stage 2 (`Check`) with a clear explanation.
 
 ### `capabilities`
 
 | Field | Type | Meaning |
 |-------|------|---------|
 | `permission_separator` | string | Preferred permission separator (`":"`, `"_"`, `"."`, or `"-"`). If set by an authorizer (e.g. `"_"` for Topaz), it overrides `":"` across `routegen` and rendered service files. |
-| `authz_style` | string | `rbac`, `abac`, or `rebac`. |
+| `authorizer_style` | string | `rbac`, `abac`, or `rebac`. |
 | `dev_seed` | bool | For `idp` plugins: whether `plat5 start` can auto-seed a dev user (`true` only for `plat5-auth`). |
 
 ## `prompts`
