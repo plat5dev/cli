@@ -46,7 +46,6 @@ entries:
     versions:
       - version: 1.0.0
         cli: ">=0.20.0"
-        plat5: ">=0.20.0"
         path: authorizer/cerbos
 ```
 
@@ -76,7 +75,6 @@ entries:
 |-------|----------|------|
 | `version` | yes | Semver (`X.Y.Z`). |
 | `cli` | no | CLI compatibility constraint (`">=0.20.0"`, or range `">=0.20.0 <1.0.0"`). |
-| `plat5` | no | Optional Plat5 server compatibility constraint (`">=0.20.0"`). |
 | `path` | one of `path` / `source` | Subdirectory inside this registry repository (e.g. `idp/auth0`). |
 | `source` | one of `path` / `source` | External plugin location: `owner/repo@ref`, `owner/repo//subdir@ref`, or `https://…/archive.tar.gz`. |
 | `sha256` | no | Optional tarball checksum verified before extraction. |
@@ -134,7 +132,7 @@ registries:
 
 - **Default registry:** When `registries.yml` does not exist or omits `official`, `plat5dev/registry` is implicitly active as the default.
 - **Caching:** Fetched `registry.yml` indexes are cached under `$XDG_CACHE_HOME/plat5/registries/<name>/` and downloaded `.tar.gz` plugin archives are cached under `$XDG_CACHE_HOME/plat5/archives/`, both with a 15-minute TTL, HTTP `ETag` / `If-None-Match` revalidation, and offline fallback. Running `plat5 registry update` refreshes cached indexes and clears cached archives.
-- **Offline fallback:** If the network is unreachable, the CLI falls back to the cached index, and finally to a minimal embedded fallback snapshot compiled into the binary for the default registry.
+- **Offline fallback:** If the network is unreachable, the CLI falls back to the cached index under `$XDG_CACHE_HOME/plat5/registries/<name>/` (or use `--sources` / a local directory registry).
 - **Local contributor workflow:** Passing `--sources <dir>` (e.g. `plat5 init my-app --sources ..`) automatically resolves `../registry` as the default registry and `../templates` for any official template plugins present in `<dir>`, using the exact same code path as a local third-party registry.
 
 ## CLI commands

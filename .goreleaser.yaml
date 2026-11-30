@@ -5,7 +5,6 @@ project_name: plat5
 
 before:
   hooks:
-    - go mod tidy
     - go test ./...
 
 builds:
@@ -75,7 +74,7 @@ brews:
       branch: master
       token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
     directory: Formula
-    homepage: https://www.plat5.com
+    homepage: https://plat5.com
     description: Run Plat5 locally, and manage a deployment's config
     license: MIT
     commit_author:

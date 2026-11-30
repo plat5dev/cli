@@ -57,7 +57,6 @@ type Entry struct {
 type Version struct {
 	Version string `yaml:"version"`
 	CLI     string `yaml:"cli"`
-	Plat5   string `yaml:"plat5"`
 	Path    string `yaml:"path"`
 	Source  string `yaml:"source"`
 	SHA256  string `yaml:"sha256"`
@@ -379,12 +378,6 @@ func (r *Resolver) loadOneRegistry(ref RegistryRef, forceRefresh bool) (loadedRe
 	}
 	data, err := r.fetchCachedIndex(ref.Name, indexURL, forceRefresh)
 	if err != nil {
-		if (ref.Default || ref.Name == DefaultRegistryName) && len(fallbackRegistryYML) > 0 {
-			idx, ferr := ParseIndex(fallbackRegistryYML)
-			if ferr == nil {
-				return loadedRegistry{Ref: ref, Index: idx}, nil
-			}
-		}
 		return loadedRegistry{}, err
 	}
 	idx, err := ParseIndex(data)
@@ -584,10 +577,13 @@ func (r *Resolver) Resolve(ref string) (*plugin.Plugin, error) {
 	// 4. Bare ID or reg/id[@ver] checked against registries first.
 	idPart, pinnedVer, hasPin := strings.Cut(ref, "@")
 	if regName, entryID, hasSlash := strings.Cut(idPart, "/"); hasSlash {
-		regs, err := r.loadRegistries()
-		if err == nil {
-			for _, lr := range regs {
-				if lr.Ref.Name == regName {
+		if refs, err := r.ListRegistries(); err == nil {
+			for _, regRef := range refs {
+				if regRef.Name == regName {
+					lr, err := r.loadOneRegistry(regRef, false)
+					if err != nil {
+						return nil, fmt.Errorf("registry %s (%s): %w", regRef.Name, regRef.Source, err)
+					}
 					return r.resolveFromRegistry(lr, entryID, pinnedVer, hasPin)
 				}
 			}

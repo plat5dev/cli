@@ -137,7 +137,7 @@ entries:
 		t.Fatalf("expected private repo Git URL hint on 404, got %v", err)
 	}
 
-	// Offline fallback: network failure on default registry falls back to embedded fallback_registry.yml!
+	// Offline error without cache: returns the network error directly (no embedded fallback snapshot).
 	offlineRes := &Resolver{
 		GitHubBase: "https://gh.test",
 		HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -145,12 +145,10 @@ entries:
 		})},
 		CLIVersion: "0.18.0",
 	}
-	// Reset config to default-only so offline fallback is tested cleanly.
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	results, err := offlineRes.Search("auth0", plugin.TypeIdP)
-	if err != nil || len(results) != 1 || results[0].Entry.ID != "auth0" {
-		t.Fatalf("offline fallback Search(auth0): %+v err=%v", results, err)
+	if _, err := offlineRes.Search("auth0", plugin.TypeIdP); err == nil || !strings.Contains(err.Error(), "network unreachable") {
+		t.Fatalf("offline without cache should fail cleanly, got %v", err)
 	}
 }
 
@@ -166,6 +164,8 @@ func TestThirdPartyRegistryAmbiguityError(t *testing.T) {
 	}
 	regA := makeReg("acme")
 	regB := makeReg("beta")
+	emptyOfficial := t.TempDir()
+	_ = os.WriteFile(filepath.Join(emptyOfficial, IndexFileName), []byte("schema: 1\nname: official\nentries: []\n"), 0o644)
 
 	cfg := Config{Registries: []RegistryRef{
 		{Name: "acme", Source: regA},
@@ -174,7 +174,7 @@ func TestThirdPartyRegistryAmbiguityError(t *testing.T) {
 	if err := SaveConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
-	res := &Resolver{CLIVersion: "0.18.0"}
+	res := &Resolver{RegistryOverride: emptyOfficial, CLIVersion: "0.18.0"}
 	if _, err := res.Resolve("shared"); err == nil || !strings.Contains(err.Error(), "ambiguous") {
 		t.Fatalf("expected ambiguity error, got %v", err)
 	}

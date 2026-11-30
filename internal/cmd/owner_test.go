@@ -144,6 +144,31 @@ func TestOwnerAdoption(t *testing.T) {
 	}
 }
 
+// When the previously recorded owner directory no longer exists on disk (moved
+// or deleted), guardOwner releases ownership so the new directory can claim it.
+func TestOwnerRebindsWhenPreviousDirDeleted(t *testing.T) {
+	a, b := ownerProjects(t)
+	if err := state.Save(state.State{ProjectID: "work", Owner: a}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(a); err != nil {
+		t.Fatal(err)
+	}
+	st, err := guardOwner("work", b, false)
+	if err != nil {
+		t.Fatalf("guardOwner after deleting old owner dir: %v", err)
+	}
+	if st.Owner != "" {
+		t.Fatalf("expected cleared owner, got %q", st.Owner)
+	}
+	if err := claimOwner(&st, b); err != nil {
+		t.Fatal(err)
+	}
+	if loaded, _ := state.Load("work"); loaded.Owner != b {
+		t.Fatalf("expected rebound owner %q, got %q", b, loaded.Owner)
+	}
+}
+
 // An owner is recorded absolute, clean, and with symlinks resolved, also below a
 // folder that doesn't exist yet.
 func TestProjectFolder(t *testing.T) {

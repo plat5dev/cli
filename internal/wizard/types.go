@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"sort"
 
-	"github.com/plat5dev/cli/internal/plugin"
 	"github.com/plat5dev/cli/internal/registry"
 )
 
@@ -53,29 +52,26 @@ func LoadCatalog(res *registry.Resolver) (*Catalog, error) {
 			Compatible:  r.Compatible,
 		})
 	}
-	// Put recommended defaults first in each category for ergonomic Enter-through flow.
-	preferred := map[string][]string{
-		plugin.TypeRecipe:        {"quickstart", "b2b-saas", "enterprise-sso"},
-		plugin.TypePreset:        {"saas", "minimal", "enterprise", "public"},
-		plugin.TypeIdP:           {"plat5-auth", "auth0", "okta", "keycloak", "custom-oidc"},
-		plugin.TypeAuthorizer:    {"plat5-rbac", "cerbos", "topaz", "custom-authzen"},
-		plugin.TypeService:       {"bun-effect-tasks-api", "go-fiber-tasks-api", "node-fastify-tasks-api", "go-topaz-documents-api", "go-fiber-service", "bun-effect-service", "node-fastify-service"},
-		plugin.TypeObservability: {"local-lgtm", "grafana-cloud", "custom-otlp"},
+	// Sort entries deterministically: entries tagged "default" first, then
+	// default-registry entries before third-party registries, then by ID.
+	hasTag := func(tags []string, want string) bool {
+		for _, t := range tags {
+			if t == want {
+				return true
+			}
+		}
+		return false
 	}
 	for typ, items := range cat.ByType {
-		order := preferred[typ]
-		rankOf := func(id string) int {
-			for i, want := range order {
-				if id == want {
-					return i
-				}
-			}
-			return len(order) + 1
-		}
 		sort.SliceStable(items, func(i, j int) bool {
-			ri, rj := rankOf(items[i].ID), rankOf(items[j].ID)
-			if ri != rj {
-				return ri < rj
+			di, dj := hasTag(items[i].Tags, "default"), hasTag(items[j].Tags, "default")
+			if di != dj {
+				return di
+			}
+			oi := items[i].Registry == registry.DefaultRegistryName
+			oj := items[j].Registry == registry.DefaultRegistryName
+			if oi != oj {
+				return oi
 			}
 			return items[i].ID < items[j].ID
 		})

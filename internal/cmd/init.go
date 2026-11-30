@@ -91,7 +91,7 @@ templates from sibling checkouts in that directory.`,
 
 	f := cmd.Flags()
 	f.StringVar(&opts.recipe, "recipe", "", "Named recipe from a registry or repo (e.g. quickstart, b2b-saas, enterprise-sso)")
-	f.StringVar(&opts.preset, "preset", "", "Hierarchy & access preset (minimal, saas, enterprise, public)")
+	f.StringVar(&opts.preset, "preset", "", "Hierarchy & access preset (minimal, saas, enterprise)")
 	f.StringArrayVar(&opts.services, "service", nil, "Add a type: service plugin (repeatable; optional :name alias, e.g. go-fiber-service:orders)")
 	f.StringVar(&opts.idp, "idp", "", "Customer IdP plugin (plat5-auth, auth0, okta, keycloak, custom-oidc, or none)")
 	f.StringVar(&opts.authorizer, "authorizer", "", "Customer authorizer plugin (plat5-rbac, cerbos, topaz, custom-authzen)")
@@ -353,13 +353,14 @@ func executeBlueprintInit(res *registry.Resolver, opts *initOptions, dir, recipe
 	}
 
 	// Determine which core images are actually needed so we don't fetch unused tags.
+	// An IdP plugin replaces local Plat5 Auth when its local fragment sets idp: or modules.auth: false.
 	customerUsesLocalAuth := !noAuth
 	operatorUsesLocalAuth := !noOperator && !noOperatorAuth
 	for _, p := range plugins {
-		if p.Slot == plugin.SlotIdP && p.Manifest.Name != "plat5-auth" && !p.Manifest.Capabilities.DevSeed {
+		if p.Slot == plugin.SlotIdP && pluginDisablesLocalAuth(p) {
 			customerUsesLocalAuth = false
 		}
-		if p.Slot == plugin.SlotOperatorIdP && p.Manifest.Name != "plat5-auth" && !p.Manifest.Capabilities.DevSeed {
+		if p.Slot == plugin.SlotOperatorIdP && pluginDisablesLocalAuth(p) {
 			operatorUsesLocalAuth = false
 		}
 	}
@@ -548,4 +549,19 @@ func runForm(fields []huh.Field) error {
 func mustGetwd() string {
 	wd, _ := os.Getwd()
 	return wd
+}
+
+func pluginDisablesLocalAuth(p *plugin.Plugin) bool {
+	if p == nil {
+		return false
+	}
+	if _, hasIdP := p.Manifest.Fragments.Local["idp"]; hasIdP {
+		return true
+	}
+	if mods, ok := p.Manifest.Fragments.Local["modules"].(map[string]any); ok {
+		if v, ok := mods["auth"].(bool); ok && !v {
+			return true
+		}
+	}
+	return false
 }

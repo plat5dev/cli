@@ -738,6 +738,15 @@ func keep(path, service string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return KeepFromBytes(data, service)
+}
+
+// KeepFromBytes extracts the preserved fields (Kept: url, timeouts, max_body_bytes)
+// from an existing service YAML document. Empty input returns nil.
+func KeepFromBytes(data []byte, service string) (map[string]any, error) {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, nil
+	}
 	var file map[string]any
 	if err := yaml.Unmarshal(data, &file); err != nil {
 		return nil, err

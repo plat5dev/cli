@@ -89,6 +89,11 @@ func (s *Stack) Prepare() error {
 	if err := config.CheckFile("auth.theme_file", s.Config.Auth.ThemeFile); err != nil {
 		return err
 	}
+	for _, p := range s.Config.ComposeOverrides {
+		if err := config.CheckFile("compose_overrides", p); err != nil {
+			return err
+		}
+	}
 	if s.Has(config.ModuleAuth) && s.Config.Auth.ThemeFile == "" {
 		if err := writeTheme(filepath.Join(s.Dir, "auth-theme.json"), s.authTitle(), customerPlane); err != nil {
 			return err
@@ -128,6 +133,7 @@ func (s *Stack) Runner() compose.Runner {
 		}
 	}
 	files = append(files, "override.yml")
+	files = append(files, s.Config.ComposeOverrides...)
 	return compose.Runner{Dir: s.Dir, ProjectName: s.Config.ComposeProject, Files: files, Env: s.Env()}
 }
 
@@ -342,6 +348,12 @@ func (s *Stack) Env() []string {
 
 		"CORS_ALLOWED_ORIGINS": strings.Join(c.GatewayCORSOrigins(), ","),
 		"CORS_ALLOWED_HEADERS": strings.Join(c.GatewayCORSHeaders(), ","),
+
+		"AUTHORIZER_URL":                c.Authorizer.URL,
+		"AUTHORIZER_TOKEN":              c.Authorizer.Token,
+		"AUTHORIZER_TIMEOUT":            c.Authorizer.Timeout,
+		"AUTHORIZER_CACHE_TTL":          c.Authorizer.CacheTTL,
+		"AUTHORIZER_NEGATIVE_CACHE_TTL": c.Authorizer.NegativeCacheTTL,
 	} {
 		env[k] = v
 	}
@@ -353,11 +365,6 @@ func (s *Stack) Env() []string {
 		remoteHeaders := map[string]string{}
 		for k, v := range c.OtelHeaders {
 			remoteHeaders[k] = v
-		}
-		if _, hasAuth := remoteHeaders["Authorization"]; !hasAuth {
-			if id, tok := c.Env["GRAFANA_CLOUD_INSTANCE_ID"], c.Env["GRAFANA_CLOUD_TOKEN"]; id != "" && tok != "" {
-				remoteHeaders["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(id+":"+tok))
-			}
 		}
 		if raw, err := json.Marshal(remoteHeaders); err == nil {
 			env["REMOTE_OTLP_HEADERS_JSON"] = string(raw)
@@ -599,6 +606,11 @@ func (s *Stack) override() string {
 		for _, name := range s.services() {
 			get(name).extraHosts = true
 		}
+	}
+	// An external authorizer on the host: gateway and identity need host.docker.internal.
+	if config.NeedsHostGateway(c.Authorizer.URL) {
+		get("gateway").extraHosts = true
+		get("identity").extraHosts = true
 	}
 	for _, sb := range s.sourceBuilds() {
 		sb := sb

@@ -172,16 +172,15 @@ func TestLoadValidChecksTheSchema(t *testing.T) {
 	}
 }
 
-func TestURLHosts(t *testing.T) {
+func TestCollectURLHosts(t *testing.T) {
 	flat := map[string]any{
-		"authorizer": map[string]any{"url": "http://topaz:9393"},
 		"services": map[string]any{
 			"api":      map[string]any{"url": "http://api:3000"},
 			"identity": map[string]any{"url": "http://identity:3000"},
 			"worker":   map[string]any{"url": "http://api:3001"},
 		},
 	}
-	if got := strings.Join(urlHosts(flat), ","); got != "api,identity,topaz" {
+	if got := strings.Join(collectURLHosts(flat, config.Resolved{Authorizer: config.AuthorizerBlock{URL: "http://topaz:9393"}}), ","); got != "api,identity,topaz" {
 		t.Fatalf("%s", got)
 	}
 
@@ -192,6 +191,7 @@ func TestURLHosts(t *testing.T) {
 	}
 	cfg := config.Resolved{
 		OperatorConfig: opFile,
+		Authorizer:     config.AuthorizerBlock{URL: "http://topaz:9393"},
 		IdP:            config.IdPBlock{JWKSURI: "http://keycloak:8080/realms/main/protocol/openid-connect/certs"},
 		OperatorIdP:    config.OperatorIdPBlock{JWKSURI: "http://dex:5556/keys"},
 		OtelEndpoint:   "http://collector:4318",

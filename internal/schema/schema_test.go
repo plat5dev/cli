@@ -199,11 +199,7 @@ func TestAuthorizerSchema(t *testing.T) {
 			"organization": map[string]any{"path": "/orgs/{organization}", "list_permission": "organization:read"},
 		},
 		"authorizer": map[string]any{
-			"url":                "http://topaz:8383",
-			"timeout":            "2s",
-			"cache_ttl":          "5s",
-			"negative_cache_ttl": "0s",
-			"token_env":          "TOPAZ_API_KEY",
+			"mode": "authzen",
 		},
 		"services": map[string]any{
 			"docs": map[string]any{
@@ -228,6 +224,17 @@ func TestAuthorizerSchema(t *testing.T) {
 	}
 	if errs, err := ValidateConfig(c); err != nil || len(errs) != 0 {
 		t.Fatalf("expected valid authorizer config, got %v / %v", errs, err)
+	}
+	// Runtime wiring fields belong to process env, not plat5.yml.
+	c["authorizer"].(map[string]any)["url"] = "http://topaz:8383"
+	if errs, _ := ValidateConfig(c); len(errs) == 0 {
+		t.Fatalf("expected authorizer.url in plat5.yml to fail schema validation")
+	}
+	delete(c["authorizer"].(map[string]any), "url")
+	// kinds.<k>.bind_creator is rejected when an external authorizer is configured.
+	c["kinds"].(map[string]any)["organization"].(map[string]any)["bind_creator"] = true
+	if errs, _ := ValidateConfig(c); len(errs) == 0 || errs[0].Path != "kinds.organization.bind_creator" {
+		t.Fatalf("expected bind_creator error with authorizer, got %v", errs)
 	}
 }
 

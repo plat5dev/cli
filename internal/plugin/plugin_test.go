@@ -3,7 +3,6 @@ package plugin
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -19,7 +18,6 @@ requires:
 prompts:
   - key: stripe_key
     type: secret
-    env: STRIPE_SECRET_KEY
     title: Stripe Secret Key
 fragments:
   services:
@@ -43,20 +41,6 @@ fragments:
 	}
 	if !AllowsSlot(TypeIdP, SlotOperatorIdP) || !AllowsSlot(TypeAuthorizer, SlotOperatorAuthorizer) || AllowsSlot(TypeService, SlotIdP) {
 		t.Fatal("slot rules mismatch")
-	}
-
-	// Secret prompt without env is rejected.
-	bad := `schema: 1
-name: bad
-type: idp
-description: bad
-prompts:
-  - key: tok
-    type: secret
-    title: Token
-`
-	if _, err := ParseManifest([]byte(bad)); err == nil || !strings.Contains(err.Error(), "env var") {
-		t.Fatalf("want secret env error, got %v", err)
 	}
 
 	// Unknown field is rejected.

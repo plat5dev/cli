@@ -77,16 +77,3 @@ func TestValidateAndResolveSiblingRegistry(t *testing.T) {
 		t.Fatalf("Search: %+v %v", results, err)
 	}
 }
-
-func TestFallbackIndexMatchesSiblingRegistry(t *testing.T) {
-	if _, err := ParseIndex(fallbackRegistryYML); err != nil {
-		t.Fatalf("embedded fallback_registry.yml invalid: %v", err)
-	}
-	sibling, err := os.ReadFile(filepath.Join("..", "..", "..", "registry", IndexFileName))
-	if err != nil {
-		t.Skip("no sibling registry checkout")
-	}
-	if string(sibling) != string(fallbackRegistryYML) {
-		t.Fatalf("fallback_registry.yml is out of sync with ../registry/registry.yml (cp ../registry/registry.yml internal/registry/fallback_registry.yml)")
-	}
-}

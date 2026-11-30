@@ -63,21 +63,37 @@ func checkCLI(data []byte) error {
 		return nil
 	}
 	req := strings.TrimSpace(head.CLI)
+	return CheckMinVersion(req, "this project")
+}
+
+// CheckMinVersion checks whether CLIVersion satisfies a ">=X.Y.Z" constraint.
+// Non-release builds ("dev") pass every constraint and print a one-time notice.
+func CheckMinVersion(req, source string) error {
+	req = strings.TrimSpace(req)
+	if req == "" {
+		return nil
+	}
 	min, ok := parseSemver(strings.TrimSpace(strings.TrimPrefix(req, ">=")))
 	if !strings.HasPrefix(req, ">=") || !ok {
-		return fmt.Errorf("cli: %q: want \">=X.Y.Z\", the oldest plat5 CLI this project works with", req)
+		return fmt.Errorf("cli: %q: want \">=X.Y.Z\", the oldest plat5 CLI %s works with", req, source)
+	}
+	label := source + " cli"
+	noticeLabel := source + "'s cli"
+	if source == "this project" {
+		label = "plat5.local.yml cli"
+		noticeLabel = "plat5.local.yml's cli"
 	}
 	have, ok := parseSemver(CLIVersion)
 	if !ok {
 		if !devNoticeSaid {
 			devNoticeSaid = true
-			fmt.Fprintf(Notices, "plat5: a dev build (no release version), so plat5.local.yml's cli: %s is not checked\n", req)
+			fmt.Fprintf(Notices, "plat5: a dev build (no release version), so %s: %s is not checked\n", noticeLabel, req)
 		}
 		return nil
 	}
 	if semverLess(have, min) {
-		return fmt.Errorf("this project needs plat5 %d.%d.%d or newer (plat5.local.yml cli: %s), and this is plat5 %s. Upgrade: %s",
-			min[0], min[1], min[2], req, strings.TrimPrefix(CLIVersion, "v"), UpgradeHint)
+		return fmt.Errorf("%s needs plat5 %d.%d.%d or newer (%s: %s), and this is plat5 %s. Upgrade: %s",
+			source, min[0], min[1], min[2], label, req, strings.TrimPrefix(CLIVersion, "v"), UpgradeHint)
 	}
 	return nil
 }

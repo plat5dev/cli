@@ -63,14 +63,10 @@ func rootKinds(flat map[string]any) []devseed.RootKind {
 	return out
 }
 
-// urlHosts is the host of every service url and optional authorizer url in the config, sorted.
-func urlHosts(flat map[string]any) []string {
-	return collectURLHosts(flat, config.Resolved{})
-}
-
-// collectURLHosts discovers container hostnames across plat5.yml (services.*.url,
-// authorizer.url), operator.yml (services.*.url, authorizer.url), and plat5.local.yml
-// (idp.jwks_uri, operator.idp.jwks_uri, otel.endpoint), sorted and deduplicated.
+// collectURLHosts discovers container hostnames across plat5.yml (services.*.url),
+// operator.yml (services.*.url, authorizer.url), and plat5.local.yml
+// (authorizer.url, idp.jwks_uri, operator.idp.jwks_uri, otel.endpoint),
+// sorted and deduplicated.
 func collectURLHosts(flat map[string]any, cfg config.Resolved) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -103,6 +99,7 @@ func collectURLHosts(flat map[string]any, cfg config.Resolved) []string {
 			}
 		}
 	}
+	add(cfg.Authorizer.URL)
 	add(cfg.IdP.JWKSURI)
 	add(cfg.OperatorIdP.JWKSURI)
 	add(cfg.OtelEndpoint)

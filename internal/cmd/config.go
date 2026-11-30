@@ -118,6 +118,9 @@ func init() {
 	addFileFlag(validateCmd)
 	addFileFlag(planCmd)
 	addFileFlag(applyCmd)
+	addControlPlaneFlags(planCmd)
+	addControlPlaneFlags(applyCmd)
+	addControlPlaneFlags(configPullCmd)
 	validateCmd.Flags().StringVar(&flagAuthConfig, "auth-config", "", "Validate a control-plane AUTH_CONFIG_FILE against control_plane_auth.json")
 	planCmd.Flags().StringVar(&flagOut, "out", "", "Save the plan to this file")
 	planCmd.Flags().BoolVar(&flagDetailedExitcode, "detailed-exitcode", false, "Exit 0 with no changes, 2 with changes, 1 on an error")
@@ -157,7 +160,7 @@ func loadLocalProjectIfPresent(urlOverride string) (*config.Resolved, error) {
 
 // configClient reaches the control plane for config commands.
 // Credential precedence:
-//  1. --token / PLAT5_TOKEN / --admin-token / PLAT5_ADMIN_TOKEN
+//  1. --token / PLAT5_TOKEN
 //  2. --token-file / PLAT5_TOKEN_FILE
 //  3. --token-cmd / PLAT5_TOKEN_CMD
 //  4. Cached `plat5 login` OIDC credential for the target URL (auto-refreshed)
@@ -168,8 +171,6 @@ func configClient() (*controlplane.Client, error) {
 	token := firstNonEmpty(
 		flagToken,
 		os.Getenv("PLAT5_TOKEN"),
-		flagAdminToken,
-		os.Getenv("PLAT5_ADMIN_TOKEN"),
 	)
 	tokenFile := firstNonEmpty(flagTokenFile, os.Getenv("PLAT5_TOKEN_FILE"))
 	tokenCmd := firstNonEmpty(flagTokenCmd, os.Getenv("PLAT5_TOKEN_CMD"))

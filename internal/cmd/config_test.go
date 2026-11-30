@@ -402,7 +402,6 @@ func TestExplainWithoutConfigPrintsFieldErrors(t *testing.T) {
 // plat5.local.yml when both URL and token are set explicitly.
 func TestConfigClientResolution(t *testing.T) {
 	t.Setenv("PLAT5_CONTROL_PLANE_URL", "")
-	t.Setenv("PLAT5_ADMIN_TOKEN", "")
 	t.Setenv("PLAT5_TOKEN", "")
 	t.Setenv("PLAT5_TOKEN_FILE", "")
 	t.Setenv("PLAT5_TOKEN_CMD", "")
@@ -411,9 +410,9 @@ func TestConfigClientResolution(t *testing.T) {
 	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "")
 	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "")
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	oldURL, oldTok := flagControlPlaneURL, flagAdminToken
-	flagControlPlaneURL, flagAdminToken = "", ""
-	t.Cleanup(func() { flagControlPlaneURL, flagAdminToken = oldURL, oldTok })
+	oldURL, oldTok := flagControlPlaneURL, flagToken
+	flagControlPlaneURL, flagToken = "", ""
+	t.Cleanup(func() { flagControlPlaneURL, flagToken = oldURL, oldTok })
 
 	// No plat5.local.yml: defaults.
 	empty := t.TempDir()
@@ -458,7 +457,7 @@ func TestConfigClientResolution(t *testing.T) {
 	}
 	t.Chdir(broken)
 	flagControlPlaneURL = "https://cp.prod.example.com"
-	flagAdminToken = "prod-tok"
+	flagToken = "prod-tok"
 	c, err = configClient()
 	if err != nil {
 		t.Fatalf("explicit flags should ignore invalid plat5.local.yml: %v", err)
@@ -468,7 +467,7 @@ func TestConfigClientResolution(t *testing.T) {
 	}
 
 	// Invalid plat5.local.yml surfaces an error when local config is consulted.
-	flagControlPlaneURL, flagAdminToken = "", ""
+	flagControlPlaneURL, flagToken = "", ""
 	if _, err := configClient(); err == nil {
 		t.Fatal("expected error from invalid plat5.local.yml")
 	}

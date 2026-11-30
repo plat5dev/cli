@@ -57,6 +57,7 @@ its services list names them.`,
 func init() {
 	addFileFlag(routesListCmd)
 	addFileFlag(routesGenerateCmd)
+	addControlPlaneFlags(routesListCmd)
 	routesGenerateCmd.Flags().StringVar(&flagPermissionSeparator, "permission-separator", "", "Separator for generated permissions (:, _, ., or -; defaults to plat5.local.yml routes.permission_separator or :)")
 	routesCmd.AddCommand(routesListCmd, routesGenerateCmd)
 }

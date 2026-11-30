@@ -100,16 +100,22 @@ func TestUnknownKeysAreErrors(t *testing.T) {
 
 func TestModulesOffNeedFewerPins(t *testing.T) {
 	r, err := resolve(t, `versions: {plat5: v0.8.0, auth: v0.2.2}
-modules: {observability: false, operator: false}
+modules: {operator: false}
+observability: {mode: off}
 `)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Modules[ModuleObservability] || !r.Modules[ModuleAuth] {
-		t.Fatalf("modules: %v", r.Modules)
+	if r.Modules[ModuleObservability] || r.ObservabilityMode != ObservabilityOff || !r.Modules[ModuleAuth] {
+		t.Fatalf("modules: %v obs: %q", r.Modules, r.ObservabilityMode)
 	}
 	if strings.Join(r.NeededVersions(), ",") != "plat5,auth" {
 		t.Fatalf("needed: %v", r.NeededVersions())
+	}
+	if _, err := resolve(t, `versions: {plat5: v0.8.0, auth: v0.2.2}
+modules: {observability: false}
+`); err == nil || !strings.Contains(err.Error(), "observability.mode") {
+		t.Fatalf("expected modules.observability rejection, got %v", err)
 	}
 }
 
@@ -252,7 +258,7 @@ idp: {issuer: "https://idp.test", jwks_uri: "https://idp.test/jwks", audiences: 
 }
 
 func TestOverrides(t *testing.T) {
-	t.Setenv("PLAT5_ADMIN_TOKEN", "from-env")
+	t.Setenv("PLAT5_TOKEN", "from-env")
 	f, _ := Parse([]byte(fullYML))
 	r, err := Resolve(f, "/proj/plat5.local.yml", Overrides{ControlPlaneURL: "https://cp.example.com/"})
 	if err != nil {

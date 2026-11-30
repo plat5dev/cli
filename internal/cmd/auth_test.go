@@ -17,7 +17,6 @@ func TestConfigClientAuthPrecedenceAndCachedLogin(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("PLAT5_CONTROL_PLANE_URL", "")
 	t.Setenv("PLAT5_TOKEN", "")
-	t.Setenv("PLAT5_ADMIN_TOKEN", "")
 	t.Setenv("PLAT5_TOKEN_FILE", "")
 	t.Setenv("PLAT5_TOKEN_CMD", "")
 	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "")
@@ -25,10 +24,10 @@ func TestConfigClientAuthPrecedenceAndCachedLogin(t *testing.T) {
 	t.Setenv("PLAT5_OIDC_TOKEN", "")
 	t.Chdir(t.TempDir())
 
-	oldURL, oldTok, oldAdmin, oldFile, oldCmd := flagControlPlaneURL, flagToken, flagAdminToken, flagTokenFile, flagTokenCmd
-	flagControlPlaneURL, flagToken, flagAdminToken, flagTokenFile, flagTokenCmd = "", "", "", "", ""
+	oldURL, oldTok, oldFile, oldCmd := flagControlPlaneURL, flagToken, flagTokenFile, flagTokenCmd
+	flagControlPlaneURL, flagToken, flagTokenFile, flagTokenCmd = "", "", "", ""
 	t.Cleanup(func() {
-		flagControlPlaneURL, flagToken, flagAdminToken, flagTokenFile, flagTokenCmd = oldURL, oldTok, oldAdmin, oldFile, oldCmd
+		flagControlPlaneURL, flagToken, flagTokenFile, flagTokenCmd = oldURL, oldTok, oldFile, oldCmd
 	})
 
 	// 1. Cached login session is picked up for its control-plane URL.

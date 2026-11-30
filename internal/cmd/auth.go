@@ -47,6 +47,9 @@ var whoamiCmd = &cobra.Command{
 }
 
 func init() {
+	addControlPlaneURLFlag(loginCmd)
+	addControlPlaneURLFlag(logoutCmd)
+	addControlPlaneFlags(whoamiCmd)
 	loginCmd.Flags().StringVar(&flagLoginIssuer, "issuer", "", "Issuer name from GET /auth/info (required when multiple CLI issuers are configured)")
 	loginCmd.Flags().BoolVar(&flagLoginDeviceCode, "device-code", false, "Use RFC 8628 OAuth 2.0 Device Authorization Grant (for headless/SSH sessions)")
 	loginCmd.Flags().BoolVar(&flagLoginNoBrowser, "no-browser", false, "Print the sign-in URL instead of opening a browser")

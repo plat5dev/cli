@@ -27,6 +27,7 @@ var (
 	startExclude []string
 	startWait    time.Duration
 	startVerbose bool
+	startNoBuild bool
 )
 
 var startCmd = &cobra.Command{
@@ -68,6 +69,7 @@ func init() {
 	startCmd.Flags().StringSliceVarP(&startExclude, "exclude", "x", nil, "Skip CLI modules (auth, observability, operator) or project compose layers (infra, app) for this run")
 	startCmd.Flags().DurationVar(&startWait, "wait", 10*time.Minute, "How long to wait for the stack to be healthy")
 	startCmd.Flags().BoolVarP(&startVerbose, "verbose", "v", false, "Show docker compose's pull, build, and container output (otherwise it goes to a log file)")
+	startCmd.Flags().BoolVar(&startNoBuild, "no-build", false, "Skip rebuilding local source: images (reuse already-built images)")
 }
 
 func runStart(cmd *cobra.Command, args []string) error {
@@ -186,13 +188,14 @@ func runStart(cmd *cobra.Command, args []string) error {
 	if err := pullMissing(runner, out); err != nil {
 		return err
 	}
-	if stk.Builds() {
+	shouldBuild := stk.Builds() && !startNoBuild
+	if shouldBuild {
 		fmt.Println("  Building from source: checkouts (the first build takes a while)…")
 	}
 	// Identity and the gateway are ready only once they have a config, so the
 	// stack starts, project-owned infra joins the Plat5 network, the config is
 	// applied, and then start waits for health.
-	if err := runner.Up(compose.UpOptions{Build: stk.Builds(), RemoveOrphans: true}); err != nil {
+	if err := runner.Up(compose.UpOptions{Build: shouldBuild, RemoveOrphans: true}); err != nil {
 		return out.failed(err, "plat5 logs")
 	}
 	st := state.State{ProjectID: cfg.ProjectID, Owner: prev.Owner, Modules: stk.Modules, StartedAt: time.Now().UTC()}

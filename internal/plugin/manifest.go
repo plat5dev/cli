@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/plat5dev/cli/internal/config"
 	"gopkg.in/yaml.v3"
 )
 
@@ -117,7 +118,6 @@ type Prompt struct {
 	Options     []PromptOption `yaml:"options"`
 	Validate    string         `yaml:"validate"`
 	Required    *bool          `yaml:"required"`
-	Env         string         `yaml:"env"`
 	When        string         `yaml:"when"`
 }
 
@@ -190,10 +190,9 @@ type EnvEntry struct {
 	Comment string `yaml:"comment"`
 }
 
-// App holds app compose and browser origin metadata.
+// App holds browser origin metadata for console plugins.
 type App struct {
-	Compose string `yaml:"compose"`
-	Web     string `yaml:"web"`
+	Web string `yaml:"web"`
 }
 
 // RecipeMap maps slot names to one or more plugin references.
@@ -260,6 +259,11 @@ func LoadDir(dir string) (*Plugin, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	if m.CLI != "" {
+		if err := config.CheckMinVersion(m.CLI, "plugin "+m.Name); err != nil {
+			return nil, err
+		}
+	}
 	p := &Plugin{
 		Dir:         dir,
 		Manifest:    m,
@@ -302,7 +306,7 @@ func (m Manifest) Validate() error {
 	if m.ServiceName != "" && !nameRE.MatchString(m.ServiceName) {
 		return fmt.Errorf("service_name %q: must match [a-z][a-z0-9-]* (max 64)", m.ServiceName)
 	}
-	if m.Capabilities.PermissionSeparator != "" {
+	if m.Capabilities.PermissionSeparator != "" && !strings.Contains(m.Capabilities.PermissionSeparator, "[[") {
 		switch m.Capabilities.PermissionSeparator {
 		case ":", "_", ".", "-":
 		default:
@@ -310,8 +314,8 @@ func (m Manifest) Validate() error {
 		}
 	}
 	if m.Type == TypeCustomerConsole || m.Type == TypeOperatorConsole {
-		if m.App.Compose == "" || m.App.Web == "" {
-			return fmt.Errorf("%s requires app.compose and app.web", m.Type)
+		if m.Fragments.Compose == "" || m.App.Web == "" {
+			return fmt.Errorf("%s requires fragments.compose and app.web", m.Type)
 		}
 	}
 	if m.Type == TypeRecipe && len(m.Recipe) == 0 {
@@ -330,9 +334,6 @@ func (m Manifest) Validate() error {
 		case "input", "secret", "select", "confirm":
 		default:
 			return fmt.Errorf("prompts.%s: unknown type %q", p.Key, p.Type)
-		}
-		if p.Type == "secret" && !envVarRE.MatchString(p.Env) {
-			return fmt.Errorf("prompts.%s: secret prompt requires valid env var name", p.Key)
 		}
 		if p.Type == "select" && len(p.Options) == 0 {
 			return fmt.Errorf("prompts.%s: select prompt requires options", p.Key)
@@ -380,6 +381,24 @@ func (m Manifest) DefaultTarget() string {
 	default:
 		return m.Name
 	}
+}
+
+// TargetDir returns the slot-scoped destination directory for this plugin instance,
+// avoiding collisions when operator-idp or operator-authorizer runs alongside a
+// customer-plane plugin of the same type.
+func (p *Plugin) TargetDir() string {
+	t := p.Manifest.DefaultTarget()
+	switch p.Slot {
+	case SlotOperatorIdP:
+		if t == "idp" {
+			return "operator-idp"
+		}
+	case SlotOperatorAuthorizer:
+		if t == "authorizer" {
+			return "operator-authorizer"
+		}
+	}
+	return t
 }
 
 // DefaultSlot returns the default project slot for a plugin type.

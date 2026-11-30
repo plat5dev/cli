@@ -24,6 +24,11 @@ var doctorCmd = &cobra.Command{
 	RunE:  runDoctor,
 }
 
+func init() {
+	addControlPlaneURLFlag(doctorCmd)
+	doctorCmd.Flags().StringVar(&flagToken, "token", "", "Control plane bearer token / JWT (or PLAT5_TOKEN). Default: plat5.local.yml admin_token, else "+config.DefaultAdminToken)
+}
+
 func runDoctor(cmd *cobra.Command, args []string) error {
 	failed := false
 	check := func(name string, err error) {

@@ -73,15 +73,15 @@ func TestWizardQuickstartFlowAndBackNav(t *testing.T) {
 		t.Fatalf("expected stepPreset in custom mode, got step=%v custom=%v", m.step, m.customMode)
 	}
 	// Walk through custom steps: preset (saas) → idp (down to auth0) → authorizer (down to cerbos)
-	// → services (toggle go-fiber-tasks-api on) → operator (enabled) → operator-idp (plat5-auth)
+	// → services (toggle second service on) → operator (enabled) → operator-idp (plat5-auth)
 	// → operator-authorizer (disabled) → consoles → observability (local-lgtm) → ci/deploy (toggle github-actions) → confirm.
 	m = sendKey(m, "enter") // preset
 	m = sendKey(m, "down")  // auth0
 	m = sendKey(m, "enter")
 	m = sendKey(m, "down") // cerbos
 	m = sendKey(m, "enter")
-	m = sendKey(m, "down")  // go-fiber-tasks-api
-	m = sendKey(m, "space") // toggle go-fiber-tasks-api
+	m = sendKey(m, "down")  // second service
+	m = sendKey(m, "space") // toggle second service
 	m = sendKey(m, "enter") // services done
 	m = sendKey(m, "enter") // operator: enabled
 	m = sendKey(m, "enter") // operator-idp: plat5-auth

@@ -107,6 +107,19 @@ func NewModel(cat *Catalog, opts Options) Model {
 	fi.Placeholder = "filter..."
 	fi.CharLimit = 40
 
+	firstID := func(typ, fallback string) string {
+		for _, it := range cat.Items(typ) {
+			if it.Compatible {
+				return it.ID
+			}
+		}
+		return fallback
+	}
+	defaultServices := []string(nil)
+	if id := firstID(plugin.TypeService, ""); id != "" {
+		defaultServices = []string{id}
+	}
+
 	m := Model{
 		cat:             cat,
 		opts:            opts,
@@ -115,16 +128,16 @@ func NewModel(cat *Catalog, opts Options) Model {
 		dirInput:        ti,
 		filterIn:        fi,
 		dir:             opts.Dir,
-		preset:          "saas",
-		auth:            "plat5-auth",
-		authz:           "plat5-rbac",
-		services:        []string{"bun-effect-tasks-api"},
-		customerConsole: "solid-customer-console",
-		operatorConsole: "solid-operator-console",
+		preset:          firstID(plugin.TypePreset, ""),
+		auth:            firstID(plugin.TypeIdP, ""),
+		authz:           firstID(plugin.TypeAuthorizer, ""),
+		services:        defaultServices,
+		customerConsole: firstID(plugin.TypeCustomerConsole, "none"),
+		operatorConsole: firstID(plugin.TypeOperatorConsole, "none"),
 		operatorEnabled: true,
-		operatorAuth:    "plat5-auth",
+		operatorAuth:    firstID(plugin.TypeIdP, ""),
 		operatorAuthZ:   "disabled",
-		observability:   "local-lgtm",
+		observability:   firstID(plugin.TypeObservability, "none"),
 	}
 	if strings.TrimSpace(opts.Dir) != "" {
 		m.enterStep(stepMode, false)
@@ -268,11 +281,28 @@ func (m Model) choicesFor(s stepID) []choice {
 		return out
 	case stepOperatorAuthZ:
 		out := []choice{{ID: "disabled", Label: "disabled", Description: "Allow all authenticated operators in local dev"}}
-		for _, c := range fromCat(plugin.TypeAuthorizer) {
-			if c.ID == "plat5-rbac" {
+		for _, it := range m.cat.Items(plugin.TypeAuthorizer) {
+			builtIn := false
+			for _, tag := range it.Tags {
+				if tag == "built-in" {
+					builtIn = true
+					break
+				}
+			}
+			if builtIn {
 				continue
 			}
-			out = append(out, c)
+			desc := it.Description
+			if !it.Compatible {
+				desc += " (requires newer CLI)"
+			}
+			out = append(out, choice{
+				ID:          it.ID,
+				Label:       it.ID,
+				Description: desc,
+				Disabled:    !it.Compatible,
+				Tag:         plugin.TypeAuthorizer,
+			})
 		}
 		return out
 	case stepObservability:
@@ -440,8 +470,13 @@ func (m Model) advance(visible []choice) (tea.Model, tea.Cmd) {
 				m.operatorAuthZ = "disabled"
 				m.enterStep(stepConsoles, true)
 			} else {
-				if m.operatorConsole == "" {
-					m.operatorConsole = "solid-operator-console"
+				if m.operatorConsole == "" || m.operatorConsole == "none" {
+					for _, it := range m.cat.Items(plugin.TypeOperatorConsole) {
+						if it.Compatible {
+							m.operatorConsole = it.ID
+							break
+						}
+					}
 				}
 				m.enterStep(stepOperatorAuth, true)
 			}

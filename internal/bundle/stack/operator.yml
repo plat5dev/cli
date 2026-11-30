@@ -7,6 +7,7 @@ services:
     labels:
       service.name: operator
       service.namespace: operator
+      metrics.port: "8004"
     ports:
       - "${OPERATOR_PORT:?}:5004"
     environment:
@@ -14,12 +15,16 @@ services:
       IDENTITY_URL: http://identity:3000
       # The operator IdP: local operator-auth, or operator.idp from plat5.local.yml.
       AUTH_ISSUER: ${OPERATOR_AUTH_ISSUER:?}
-      AUTH_JWKS_URI: ${OPERATOR_AUTH_JWKS_URI:?}
+      AUTH_JWKS_URI: ${OPERATOR_AUTH_JWKS_URI:-}
       AUTH_ALLOWED_AUDIENCES: ${OPERATOR_AUTH_AUDIENCES:?}
       AUTH_OPERATOR_ID_CLAIM: ${OPERATOR_AUTH_ID_CLAIM:?}
       AUTH_OPERATOR_EMAIL_CLAIM: ${OPERATOR_AUTH_EMAIL_CLAIM:?}
       CORS_ALLOWED_ORIGINS: ${OPERATOR_ORIGINS:-}
       AUDIT_URL: http://operator-audit:8005
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_METRIC_EXPORT_INTERVAL: "10000"
+      OTEL_SERVICE_NAME: operator
+      OTEL_RESOURCE_ATTRIBUTES: service.namespace=operator,deployment.environment=local
     networks:
       - plat5
     depends_on:
@@ -42,9 +47,14 @@ services:
     labels:
       service.name: operator-audit
       service.namespace: operator
+      metrics.port: "8005"
     environment:
       # The writer role: it can add events and their outcomes, never change or delete one.
       DATABASE_URL: postgres://audit_writer:audit_writer@postgres:5432/operator?sslmode=disable
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_METRIC_EXPORT_INTERVAL: "10000"
+      OTEL_SERVICE_NAME: operator-audit
+      OTEL_RESOURCE_ATTRIBUTES: service.namespace=operator,deployment.environment=local
     networks:
       - plat5
     depends_on:

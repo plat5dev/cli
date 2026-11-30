@@ -47,15 +47,19 @@ const (
 	OperatorClient = "operator-console"
 )
 
-// Modules run beside Plat5; all are on unless plat5.local.yml turns one off.
+// Modules run beside Plat5; auth and operator are toggled under modules: in
+// plat5.local.yml, while observability is configured via observability.mode.
 const (
 	ModuleAuth          = "auth"
 	ModuleObservability = "observability"
 	ModuleOperator      = "operator"
 )
 
-// Modules is every module, in start order.
+// Modules is every runtime module, in start order (also accepted by `plat5 start -x`).
 var Modules = []string{ModuleAuth, ModuleObservability, ModuleOperator}
+
+// LocalModules is the set of keys allowed under modules: in plat5.local.yml.
+var LocalModules = []string{ModuleAuth, ModuleOperator}
 
 // DefaultPermissionSeparator is the default separator for generated route permissions.
 const DefaultPermissionSeparator = ":"
@@ -134,24 +138,36 @@ const (
 // File is plat5.local.yml.
 type File struct {
 	// CLI is the oldest CLI the project works with: ">=X.Y.Z" (plat5 init writes it).
-	CLI           string             `yaml:"cli"`
-	ProjectID     string             `yaml:"project_id"`
-	EnvFile       string             `yaml:"env_file"`
-	Versions      map[string]string  `yaml:"versions"`
-	Modules       map[string]bool    `yaml:"modules"`
-	Infra         InfraBlock         `yaml:"infra"`
-	App           AppBlock           `yaml:"app"`
-	Ports         map[string]int     `yaml:"ports"`
-	AdminToken    string             `yaml:"admin_token"`
-	SecretBrand   string             `yaml:"secret_brand"`
-	Auth          AuthBlock          `yaml:"auth"`
-	IdP           IdPBlock           `yaml:"idp"`
-	Observability ObservabilityBlock `yaml:"observability"`
-	Otel          OtelBlock          `yaml:"otel"`
-	Operator      OperatorBlock      `yaml:"operator"`
-	Gateway       GatewayBlock       `yaml:"gateway"`
-	Routes        RoutesBlock        `yaml:"routes"`
-	Source        map[string]string  `yaml:"source"`
+	CLI              string             `yaml:"cli"`
+	ProjectID        string             `yaml:"project_id"`
+	EnvFile          string             `yaml:"env_file"`
+	Versions         map[string]string  `yaml:"versions"`
+	Modules          map[string]bool    `yaml:"modules"`
+	Infra            InfraBlock         `yaml:"infra"`
+	App              AppBlock           `yaml:"app"`
+	ComposeOverrides []string           `yaml:"compose_overrides"`
+	Ports            map[string]int     `yaml:"ports"`
+	AdminToken       string             `yaml:"admin_token"`
+	SecretBrand      string             `yaml:"secret_brand"`
+	Auth             AuthBlock          `yaml:"auth"`
+	IdP              IdPBlock           `yaml:"idp"`
+	Authorizer       AuthorizerBlock    `yaml:"authorizer"`
+	Observability    ObservabilityBlock `yaml:"observability"`
+	Otel             OtelBlock          `yaml:"otel"`
+	Operator         OperatorBlock      `yaml:"operator"`
+	Gateway          GatewayBlock       `yaml:"gateway"`
+	Routes           RoutesBlock        `yaml:"routes"`
+	Source           map[string]string  `yaml:"source"`
+}
+
+// AuthorizerBlock configures external AuthZEN PDP runtime wiring forwarded as
+// AUTHORIZER_* environment variables to gateway and identity.
+type AuthorizerBlock struct {
+	URL              string `yaml:"url"`
+	Token            string `yaml:"token"`
+	Timeout          string `yaml:"timeout"`
+	CacheTTL         string `yaml:"cache_ttl"`
+	NegativeCacheTTL string `yaml:"negative_cache_ttl"`
 }
 
 // InfraBlock is project-owned local infrastructure (AuthZEN PDPs, local IdPs)
@@ -282,11 +298,11 @@ type OtelBlock struct {
 }
 
 // Overrides are CLI flags for commands that may talk to a control plane that is
-// not the local one. PLAT5_CONTROL_PLANE_URL and PLAT5_ADMIN_TOKEN
+// not the local one. PLAT5_CONTROL_PLANE_URL and PLAT5_TOKEN
 // do the same from the environment.
 type Overrides struct {
 	ControlPlaneURL string
-	AdminToken      string
+	Token           string
 }
 
 // Resolved is plat5.local.yml with defaults applied and paths made absolute.
@@ -309,9 +325,10 @@ type Resolved struct {
 	// ObservabilityMode is "local", "alloy-only", or "off".
 	ObservabilityMode string
 
-	InfraCompose string // absolute; empty = no infra compose
-	AppCompose   string // absolute; empty = no app
-	AppWeb       string // origin, no trailing slash
+	InfraCompose     string   // absolute; empty = no infra compose
+	AppCompose       string   // absolute; empty = no app
+	AppWeb           string   // origin, no trailing slash
+	ComposeOverrides []string // absolute; merged onto the core stack compose runner
 
 	Ports    ports.Set
 	PortPins ports.Set
@@ -322,6 +339,7 @@ type Resolved struct {
 
 	Auth         AuthBlock
 	IdP          IdPBlock
+	Authorizer   AuthorizerBlock
 	OtelEndpoint string
 	OtelHeaders  map[string]string
 
@@ -380,6 +398,19 @@ func Load(o Overrides) (Resolved, error) {
 
 // Resolve applies defaults and checks a parsed plat5.local.yml found at path.
 func Resolve(f *File, path string, o Overrides) (Resolved, error) {
+	return resolveWithEnv(f, path, o, nil)
+}
+
+// ResolveWithEnv validates a parsed plat5.local.yml in memory using an explicit
+// env map (instead of reading .env.local from disk). Used by blueprint.Build.
+func ResolveWithEnv(f *File, path string, o Overrides, env map[string]string) (Resolved, error) {
+	if env == nil {
+		env = map[string]string{}
+	}
+	return resolveWithEnv(f, path, o, env)
+}
+
+func resolveWithEnv(f *File, path string, o Overrides, preloadedEnv map[string]string) (Resolved, error) {
 	dir := filepath.Dir(path)
 	r := Resolved{
 		Path:        path,
@@ -394,7 +425,11 @@ func Resolve(f *File, path string, o Overrides) (Resolved, error) {
 	}
 
 	// Load .env.local (or explicit env_file:) before expanding ${VAR} values.
-	if envPath := strings.TrimSpace(f.EnvFile); envPath != "" {
+	if preloadedEnv != nil {
+		for k, v := range preloadedEnv {
+			r.Env[k] = v
+		}
+	} else if envPath := strings.TrimSpace(f.EnvFile); envPath != "" {
 		abs := resolveAgainst(dir, envPath)
 		loaded, err := LoadEnvFile(abs)
 		if err != nil {
@@ -421,32 +456,29 @@ func Resolve(f *File, path string, o Overrides) (Resolved, error) {
 	r.AppComposeProject = r.ProjectID
 
 	for k, v := range f.Modules {
-		if !contains(Modules, k) {
-			return Resolved{}, fmt.Errorf("modules.%s: unknown module (want %s)", k, strings.Join(Modules, ", "))
+		if k == ModuleObservability {
+			return Resolved{}, fmt.Errorf("modules.observability was removed; use observability.mode: local | alloy-only | off")
+		}
+		if !contains(LocalModules, k) {
+			return Resolved{}, fmt.Errorf("modules.%s: unknown module (want %s)", k, strings.Join(LocalModules, ", "))
 		}
 		r.Modules[k] = v
 	}
-	for _, m := range Modules {
+	for _, m := range LocalModules {
 		if _, set := r.Modules[m]; !set {
 			r.Modules[m] = true
 		}
 	}
 	obsMode := strings.TrimSpace(f.Observability.Mode)
 	switch obsMode {
-	case "", ObservabilityLocal, ObservabilityAlloyOnly, ObservabilityOff:
+	case "":
+		obsMode = ObservabilityLocal
+	case ObservabilityLocal, ObservabilityAlloyOnly, ObservabilityOff:
 	default:
 		return Resolved{}, fmt.Errorf("observability.mode: %q (want local, alloy-only, or off)", obsMode)
 	}
-	if obsMode == ObservabilityOff {
-		r.Modules[ModuleObservability] = false
-	}
-	if !r.Modules[ModuleObservability] {
-		r.ObservabilityMode = ObservabilityOff
-	} else if obsMode == "" {
-		r.ObservabilityMode = ObservabilityLocal
-	} else {
-		r.ObservabilityMode = obsMode
-	}
+	r.ObservabilityMode = obsMode
+	r.Modules[ModuleObservability] = obsMode != ObservabilityOff
 
 	for k, v := range f.Source {
 		if !contains(Sources, k) {
@@ -508,8 +540,8 @@ func Resolve(f *File, path string, o Overrides) (Resolved, error) {
 		if err != nil {
 			return Resolved{}, err
 		}
-		if iss == "" || jwks == "" || len(auds) == 0 {
-			return Resolved{}, fmt.Errorf("operator.idp: issuer, jwks_uri, and audiences are required")
+		if iss == "" || len(auds) == 0 {
+			return Resolved{}, fmt.Errorf("operator.idp: issuer and audiences are required")
 		}
 		for _, a := range auds {
 			if a == "*" {
@@ -530,6 +562,11 @@ func Resolve(f *File, path string, o Overrides) (Resolved, error) {
 
 	r.InfraCompose = resolveAgainst(dir, strings.TrimSpace(f.Infra.Compose))
 	r.AppCompose = resolveAgainst(dir, strings.TrimSpace(f.App.Compose))
+	for _, raw := range f.ComposeOverrides {
+		if p := strings.TrimSpace(raw); p != "" {
+			r.ComposeOverrides = append(r.ComposeOverrides, resolveAgainst(dir, p))
+		}
+	}
 	if web := strings.TrimSpace(f.App.Web); web != "" {
 		web, err := expandValue("app.web", web, r.Env)
 		if err != nil {
@@ -575,7 +612,7 @@ func Resolve(f *File, path string, o Overrides) (Resolved, error) {
 	if v := firstNonEmpty(o.ControlPlaneURL, os.Getenv("PLAT5_CONTROL_PLANE_URL")); v != "" {
 		r.ControlPlaneURL = strings.TrimRight(v, "/")
 	}
-	if v := firstNonEmpty(o.AdminToken, os.Getenv("PLAT5_ADMIN_TOKEN")); v != "" {
+	if v := firstNonEmpty(o.Token, os.Getenv("PLAT5_TOKEN")); v != "" {
 		r.AdminToken = v
 	}
 
@@ -641,6 +678,43 @@ func Resolve(f *File, path string, o Overrides) (Resolved, error) {
 	}
 	if !r.Modules[ModuleAuth] && (r.IdP.Issuer == "" || r.IdP.JWKSURI == "" || len(r.IdP.Audiences) == 0) {
 		return Resolved{}, fmt.Errorf("modules.auth is off: set idp.issuer, idp.jwks_uri, and idp.audiences to your IdP")
+	}
+
+	authzURL, err := expandValue("authorizer.url", strings.TrimSpace(f.Authorizer.URL), r.Env)
+	if err != nil {
+		return Resolved{}, err
+	}
+	authzToken, err := expandValue("authorizer.token", strings.TrimSpace(f.Authorizer.Token), r.Env)
+	if err != nil {
+		return Resolved{}, err
+	}
+	authzTimeout, err := expandValue("authorizer.timeout", strings.TrimSpace(f.Authorizer.Timeout), r.Env)
+	if err != nil {
+		return Resolved{}, err
+	}
+	authzCacheTTL, err := expandValue("authorizer.cache_ttl", strings.TrimSpace(f.Authorizer.CacheTTL), r.Env)
+	if err != nil {
+		return Resolved{}, err
+	}
+	authzNegCacheTTL, err := expandValue("authorizer.negative_cache_ttl", strings.TrimSpace(f.Authorizer.NegativeCacheTTL), r.Env)
+	if err != nil {
+		return Resolved{}, err
+	}
+	if authzURL != "" {
+		u, err := url.Parse(authzURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return Resolved{}, fmt.Errorf("authorizer.url: must be an http:// or https:// URL (got %q)", authzURL)
+		}
+	}
+	if authzToken != "" && authzURL == "" {
+		return Resolved{}, fmt.Errorf("authorizer.token: requires authorizer.url")
+	}
+	r.Authorizer = AuthorizerBlock{
+		URL:              authzURL,
+		Token:            authzToken,
+		Timeout:          authzTimeout,
+		CacheTTL:         authzCacheTTL,
+		NegativeCacheTTL: authzNegCacheTTL,
 	}
 	otelEndpoint, err := expandValue("otel.endpoint", strings.TrimSpace(f.Otel.Endpoint), r.Env)
 	if err != nil {

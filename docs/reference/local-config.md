@@ -21,8 +21,18 @@ Secrets collected by `plat5 init` / `plat5 add` (or added manually by a develope
 ```yaml
 env_file: .env.local              # optional; default .env.local if present
 
-infra:                            # NEW: project-owned infra (authorizers, local IdPs)
+infra:                            # project-owned infra (authorizers, local IdPs)
   compose: ./docker-compose.infra.yml   # stays running on `plat5 start -x app`
+
+compose_overrides:                # optional extra compose files merged onto the core stack
+  - ./docker-compose.override.yml
+
+authorizer:                       # external AuthZEN PDP runtime wiring (when plat5.yml sets authorizer.mode: authzen)
+  url: http://topaz:8383          # AUTHORIZER_URL on gateway and identity
+  token: ${PLAT5_AUTHORIZER_TOKEN} # AUTHORIZER_TOKEN
+  timeout: 2s                     # AUTHORIZER_TIMEOUT
+  cache_ttl: 5s                   # AUTHORIZER_CACHE_TTL (gateway)
+  negative_cache_ttl: 2s          # AUTHORIZER_NEGATIVE_CACHE_TTL (gateway)
 
 idp:                              # customer IdP (when modules.auth: false)
   issuer: https://acme.us.auth0.com/
@@ -78,23 +88,15 @@ otel:
   - `stack.AppEnv()` forwards `PLAT5_OPERATOR_AUTH_URL` = `operator.idp.issuer` and `PLAT5_OPERATOR_CLIENT_ID` = `operator.idp.client_id`.
 
 #### `observability.mode` and `otel.headers`
-- `observability.mode`:
-  - `local` (default when `modules.observability: true`): runs `lgtm` + `alloy` (current behavior).
-  - `alloy-only`: runs `alloy` without `lgtm`, forwarding OTLP telemetry (traces, metrics, and scraped Docker logs) to a remote OTLP endpoint configured via `otel.endpoint` + `otel.headers` (e.g., Grafana Cloud's single OTLP Gateway) or explicit `LOKI_*` / `TEMPO_*` / `MIMIR_*` env vars.
-  - `off`: equivalent to `modules.observability: false`.
+- `observability.mode` (replaces the removed `modules.observability` switch):
+  - `local` (default): runs `lgtm` + `alloy`.
+  - `alloy-only`: runs `alloy` without `lgtm`, forwarding OTLP telemetry (traces, metrics, and scraped Docker logs) to a remote OTLP endpoint configured via `otel.endpoint` + `otel.headers` (e.g., Grafana Cloud's single OTLP Gateway).
+  - `off`: disables local observability containers (`lgtm` and `alloy`).
 - `otel.headers`: optional map of header name → value, serialized to `OTEL_EXPORTER_OTLP_HEADERS` (`key=value,key2=value2`, RFC 4317 OTLP standard) on every Plat5 container and in `AppEnv()`.
 
-## Extended auto-networking (`urlHosts`)
+## Extended auto-networking
 
-Today `plat5 start` joins app compose services whose names appear as hostnames in `plat5.yml` (`services.*.url` and `authorizer.url`) onto the `plat5` Docker network.
-
-Extend hostname discovery to also collect hostnames from:
-
-1. `operator.yml` → `authorizer.url` and `services.*.url`
-2. `plat5.local.yml` → `idp.jwks_uri` and `operator.idp.jwks_uri`
-3. `plat5.local.yml` → `otel.endpoint`
-
-Any matching service in `app.compose` (such as a project-owned `keycloak`, `cerbos`, `topaz`, `openfga`, or custom collector container) is automatically joined to the `plat5` network on `plat5 start`, and mapped to `host-gateway` on `plat5 start -x app`.
+`plat5 start` joins compose services whose names appear as hostnames in `plat5.yml` (`services.*.url`), `plat5.local.yml` (`authorizer.url`, `idp.jwks_uri`, `operator.idp.jwks_uri`, `otel.endpoint`), and `operator.yml` (`services.*.url`, `authorizer.url`) onto the `plat5` Docker network.
 
 ## Updated `AppEnv` template contract
 

@@ -70,7 +70,8 @@ func TestModulesAndExclude(t *testing.T) {
 	}
 	// Core still includes db-init.yml because audit-migrate depends on it for audit roles/schema.
 	coreOnly := newStack(t, `versions: {plat5: v0.18.1}
-modules: {auth: false, observability: false, operator: false}
+modules: {auth: false, operator: false}
+observability: {mode: off}
 idp: {issuer: "https://idp.test", jwks_uri: "https://idp.test/jwks", audiences: [api]}
 `)
 	if got := strings.Join(coreOnly.Runner().Files, ","); got != "core.yml,db-init.yml,override.yml" {
@@ -107,7 +108,8 @@ func TestEnvWiresLocalAuth(t *testing.T) {
 
 func TestEnvWithOwnIdP(t *testing.T) {
 	s := newStack(t, `versions: {plat5: v0.8.0}
-modules: {auth: false, observability: false, operator: false}
+modules: {auth: false, operator: false}
+observability: {mode: off}
 idp: {issuer: "https://idp.test", jwks_uri: "https://idp.test/jwks", audiences: [api]}
 `)
 	e := env(s)
@@ -117,7 +119,8 @@ idp: {issuer: "https://idp.test", jwks_uri: "https://idp.test/jwks", audiences: 
 
 	// Explicit empty name_claims emits "" to disable name seeding.
 	s = newStack(t, `versions: {plat5: v0.8.0}
-modules: {auth: false, observability: false, operator: false}
+modules: {auth: false, operator: false}
+observability: {mode: off}
 idp: {issuer: "https://idp.test", jwks_uri: "https://idp.test/jwks", audiences: [api], name_claims: []}
 `)
 	if got := env(s)["IDP_NAME_CLAIMS"]; got != "" {
@@ -126,7 +129,8 @@ idp: {issuer: "https://idp.test", jwks_uri: "https://idp.test/jwks", audiences: 
 
 	// Custom name_claims joins entries with commas.
 	s = newStack(t, `versions: {plat5: v0.8.0}
-modules: {auth: false, observability: false, operator: false}
+modules: {auth: false, operator: false}
+observability: {mode: off}
 idp: {issuer: "https://idp.test", jwks_uri: "https://idp.test/jwks", audiences: [api], name_claims: [given_name, nickname]}
 `)
 	if got := env(s)["IDP_NAME_CLAIMS"]; got != "given_name,nickname" {

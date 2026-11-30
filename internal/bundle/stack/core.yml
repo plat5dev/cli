@@ -114,6 +114,11 @@ services:
       RATE_LIMIT_AUTH_FAILURE_WINDOW: "60s"
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
       CORS_ALLOWED_HEADERS: ${CORS_ALLOWED_HEADERS:-}
+      AUTHORIZER_URL: ${AUTHORIZER_URL:-}
+      AUTHORIZER_TOKEN: ${AUTHORIZER_TOKEN:-}
+      AUTHORIZER_TIMEOUT: ${AUTHORIZER_TIMEOUT:-}
+      AUTHORIZER_CACHE_TTL: ${AUTHORIZER_CACHE_TTL:-}
+      AUTHORIZER_NEGATIVE_CACHE_TTL: ${AUTHORIZER_NEGATIVE_CACHE_TTL:-}
       VALKEY_URL: redis://valkey:6379
       CONTROL_PLANE_URL: http://control-plane:5003
       OTEL_SERVICE_NAME: gateway
@@ -152,6 +157,9 @@ services:
       SECRET_BRAND: ${SECRET_BRAND:?}
       DATABASE_URL: postgres://plat5:plat5@postgres:5432/plat5?sslmode=disable
       CONTROL_PLANE_URL: http://control-plane:5003
+      AUTHORIZER_URL: ${AUTHORIZER_URL:-}
+      AUTHORIZER_TOKEN: ${AUTHORIZER_TOKEN:-}
+      AUTHORIZER_TIMEOUT: ${AUTHORIZER_TIMEOUT:-}
       OTEL_SERVICE_NAME: identity
       OTEL_RESOURCE_ATTRIBUTES: service.namespace=identity,deployment.environment=local
     networks:

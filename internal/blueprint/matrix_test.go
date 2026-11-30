@@ -120,12 +120,12 @@ func TestCombinatorialInitMatrix(t *testing.T) {
 		Versions:  map[string]string{"plat5": "v0.19.0", "auth": "v0.4.2", "operator": "v0.9.0"},
 	}
 
-	presets := []string{"minimal", "saas", "enterprise", "public"}
+	presets := []string{"minimal", "saas", "enterprise"}
 	auths := []string{"plat5-auth", "auth0", "okta", "keycloak", "custom-oidc"}
 	authzs := []string{"plat5-rbac", "cerbos", "topaz", "custom-authzen"}
 	observabilities := []string{"local-lgtm", "grafana-cloud", "custom-otlp"}
 
-	// 1. Full cross-product: preset x auth x authz (4 * 5 * 4 = 80 combos)
+	// 1. Full cross-product: preset x auth x authz (3 * 5 * 4 = 60 combos)
 	for _, pr := range presets {
 		for _, au := range auths {
 			for _, az := range authzs {

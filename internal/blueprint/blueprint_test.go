@@ -247,7 +247,7 @@ func TestSecurityPathTraversalAndGlobalSecretScan(t *testing.T) {
 			Target: ".",
 			Render: []string{"leak.yml"},
 			Prompts: []plugin.Prompt{{
-				Key: "api_key", Type: "secret", Env: "LEAK_API_KEY", Title: "API key",
+				Key: "api_key", Type: "secret", Title: "API key",
 			}},
 		},
 		Slot:    plugin.SlotCI,
@@ -280,7 +280,8 @@ func TestRegistryPluginWiringFixes(t *testing.T) {
 		t.Fatalf("custom-otlp missing otel.headers entry:\n%s", localYML)
 	}
 
-	// 2. custom-authzen wires token_env only when token is set AND propagates separator="_" to plat5.yml & identity.yml.
+	// 2. custom-authzen wires authorizer.mode in plat5.yml, authorizer.token in plat5.local.yml only when token is set,
+	// AND propagates separator="_" to plat5.yml & identity.yml.
 	azWithTok := mustLoad(t, res, "custom-authzen", plugin.SlotAuthorizer, "", map[string]string{
 		"url":       "https://pdp.example.com",
 		"separator": "_",
@@ -291,9 +292,13 @@ func TestRegistryPluginWiringFixes(t *testing.T) {
 		t.Fatalf("custom-authzen with token: %v", err)
 	}
 	p5 := string(findOp(t, plan2, "plat5.yml").Data)
+	loc2 := string(findOp(t, plan2, config.FileName).Data)
 	idYML := string(findOp(t, plan2, "services/identity.yml").Data)
-	if !strings.Contains(p5, "token_env: PLAT5_AUTHORIZER_TOKEN") {
-		t.Fatalf("custom-authzen with token should set token_env:\n%s", p5)
+	if !strings.Contains(p5, "mode: authzen") {
+		t.Fatalf("custom-authzen should set mode: authzen in plat5.yml:\n%s", p5)
+	}
+	if !strings.Contains(loc2, "token: ${PLAT5_AUTHORIZER_TOKEN}") && !strings.Contains(loc2, `token: "${PLAT5_AUTHORIZER_TOKEN}"`) {
+		t.Fatalf("custom-authzen with token should set authorizer.token in plat5.local.yml:\n%s", loc2)
 	}
 	if !strings.Contains(p5, "organization_read") || !strings.Contains(idYML, "organization_read") {
 		t.Fatalf("custom-authzen separator '_' should propagate to plat5.yml and identity.yml:\n%s\n---\n%s", p5, idYML)
@@ -307,8 +312,8 @@ func TestRegistryPluginWiringFixes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("custom-authzen without token: %v", err)
 	}
-	if strings.Contains(string(findOp(t, plan3, "plat5.yml").Data), "token_env") {
-		t.Fatalf("custom-authzen without token must not emit token_env:\n%s", findOp(t, plan3, "plat5.yml").Data)
+	if strings.Contains(string(findOp(t, plan3, config.FileName).Data), "PLAT5_AUTHORIZER_TOKEN") {
+		t.Fatalf("custom-authzen without token must not emit token in plat5.local.yml:\n%s", findOp(t, plan3, config.FileName).Data)
 	}
 
 	// 3. github-actions renders control_plane_url when answered.

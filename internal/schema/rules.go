@@ -25,6 +25,17 @@ func checkStaticRules(instance any) []FieldError {
 		errs = append(errs, FieldError{Path: path, Message: msg})
 	}
 
+	// External authorizer: kinds.<k>.bind_creator cannot be set when an external authorizer is configured.
+	if authz, ok := cfg["authorizer"]; ok && authz != nil {
+		for kName, kRaw := range kinds {
+			if km, ok := kRaw.(map[string]any); ok {
+				if _, has := km["bind_creator"]; has {
+					add(fmt.Sprintf("kinds.%s.bind_creator", kName), "cannot be set when an external authorizer is configured")
+				}
+			}
+		}
+	}
+
 	// Roles: bindable_at must reference declared kinds; includes must reference declared roles.
 	for roleName, roleRaw := range roles {
 		role, ok := roleRaw.(map[string]any)

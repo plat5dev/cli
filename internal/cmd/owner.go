@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/plat5dev/cli/internal/config"
@@ -25,6 +27,12 @@ func guardOwner(projectID, dir string, forInit bool) (state.State, error) {
 	}
 	here := projectFolder(dir)
 	if st.Owner == "" || st.Owner == here {
+		return st, nil
+	}
+	// If the previously recorded owner directory no longer exists on disk (moved
+	// or deleted), release ownership so this directory can claim it seamlessly.
+	if _, err := os.Stat(st.Owner); errors.Is(err, os.ErrNotExist) {
+		st.Owner = ""
 		return st, nil
 	}
 	msg := fmt.Sprintf("project id %q belongs to the project in %s, not this one in %s: the stack and the app (compose projects plat5-%s and %s, their volumes) and the state are that project's.\n",

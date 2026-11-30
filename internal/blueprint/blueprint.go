@@ -6,10 +6,12 @@ package blueprint
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"text/template"
@@ -66,6 +68,7 @@ type ExistingProject struct {
 	Gitignore          []byte
 	ServiceFiles       map[string][]byte // e.g. "services/api.yml" -> bytes
 	PermissionSep      string
+	RouteExcludes      []string
 	HasOperator        bool
 	HasCustomerConsole bool
 }
@@ -107,16 +110,19 @@ func LoadExisting(dir string) (*ExistingProject, error) {
 		}
 	}
 	if len(ep.LocalYML) > 0 {
-		if f, err := config.Parse(ep.LocalYML); err == nil {
-			if f.Routes.PermissionSeparator != "" {
-				ep.PermissionSep = f.Routes.PermissionSeparator
-			}
-			if op, ok := f.Modules[config.ModuleOperator]; !ok || op {
-				ep.HasOperator = true
-			}
-			if f.App.Web != "" {
-				ep.HasCustomerConsole = true
-			}
+		f, err := config.Parse(ep.LocalYML)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", config.FileName, err)
+		}
+		if f.Routes.PermissionSeparator != "" {
+			ep.PermissionSep = f.Routes.PermissionSeparator
+		}
+		ep.RouteExcludes = append([]string(nil), f.Routes.Exclude...)
+		if op, ok := f.Modules[config.ModuleOperator]; !ok || op {
+			ep.HasOperator = true
+		}
+		if f.App.Web != "" {
+			ep.HasCustomerConsole = true
 		}
 	}
 	return ep, nil
@@ -232,12 +238,12 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		permSep = existing.PermissionSep
 	}
 	for _, p := range plugins {
-		if p.Slot == plugin.SlotAuthorizer {
-			if p.Manifest.Capabilities.PermissionSeparator != "" {
-				permSep = p.Manifest.Capabilities.PermissionSeparator
+		if p.Slot == plugin.SlotAuthorizer && p.Manifest.Capabilities.PermissionSeparator != "" {
+			sep, err := resolveAuthorizerSeparator(p)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", p.Manifest.Name, err)
 			}
-			// Honor dynamic separator prompt (e.g. custom-authzen's separator select).
-			if sep := promptSeparatorValue(p); sep != "" {
+			if sep != "" {
 				permSep = sep
 			}
 		}
@@ -251,12 +257,22 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 	// Sort plugins into deterministic stage order.
 	ordered := orderPlugins(plugins)
 
-	// Build Selected map for template context.
+	// Build Selected map and Services list for template context.
 	selected := map[string]string{}
 	var serviceNames []string
+	if isAdd {
+		if existingSvcs, err := parseNonCoreServices(existing.ServiceFiles); err == nil {
+			for name := range existingSvcs {
+				serviceNames = append(serviceNames, name)
+			}
+			sort.Strings(serviceNames)
+		}
+	}
 	for _, p := range ordered {
 		if p.Slot == plugin.SlotService {
-			serviceNames = append(serviceNames, p.ServiceName)
+			if !contains(serviceNames, p.ServiceName) {
+				serviceNames = append(serviceNames, p.ServiceName)
+			}
 		} else if p.Slot != plugin.SlotCI && p.Slot != plugin.SlotDeploy {
 			selected[p.Slot] = p.Manifest.Name
 		}
@@ -307,8 +323,28 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 	// Check if switching authorizer on an existing project (warn about manual app code updates).
 	if isAdd {
 		for _, p := range ordered {
-			if p.Slot == plugin.SlotAuthorizer && p.Manifest.Name != "plat5-rbac" {
+			if p.Slot == plugin.SlotAuthorizer && p.Manifest.Capabilities.AuthorizerStyle != "rbac" {
 				warnings = append(warnings, fmt.Sprintf("switching authorizer to %s on an existing project: review existing services/*.yml and app code permissions", p.Manifest.Name))
+			}
+		}
+	}
+
+	// Snapshot existing route-generation inputs on Day-2 add so we only regenerate
+	// services/identity.yml and services/audit.yml when their inputs actually change.
+	var (
+		beforeKinds         []routegen.Kind
+		beforeExternalAuthz bool
+		beforePermSep       string
+		beforeClaimed       []string
+	)
+	if isAdd {
+		beforePermSep = existing.PermissionSep
+		beforeExternalAuthz = routegen.HasExternalAuthorizer(existing.Plat5YML)
+		if bk, err := routegen.ReadKinds(existing.Plat5YML); err == nil {
+			beforeKinds = bk
+			if beforeSvcs, err := parseNonCoreServices(existing.ServiceFiles); err == nil {
+				beforeClaimed = routegen.ClaimedRoutesFromServices(bk, beforeSvcs)
+				sort.Strings(beforeClaimed)
 			}
 		}
 	}
@@ -339,8 +375,14 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 			}
 		}
 
-		// 1. Copy/render plugin files into target.
-		rawTarget := p.Manifest.DefaultTarget()
+		// 1. Copy/render plugin files into target. Reuse the customer slot's default
+		// target only when the exact same plugin fills both customer and operator slots
+		// so they share one compose service; otherwise scope by slot to avoid collisions.
+		rawTarget := p.TargetDir()
+		if (p.Slot == plugin.SlotOperatorAuthorizer && selected[plugin.SlotAuthorizer] == p.Manifest.Name) ||
+			(p.Slot == plugin.SlotOperatorIdP && selected[plugin.SlotIdP] == p.Manifest.Name) {
+			rawTarget = p.Manifest.DefaultTarget()
+		}
 		targetDir := ""
 		if rawTarget != "" {
 			targetDir, err = renderString(p.Manifest.Name+":target", rawTarget, ctx)
@@ -388,9 +430,14 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 				}
 			}
 		}
-		// Special case: if an authorizer plugin fills operator-authorizer AND has no operator fragment.
+		// Special case: if an authorizer plugin fills operator-authorizer AND has no operator fragment,
+		// derive operator.yml's authorizer block from fragments.local.authorizer (or legacy fragments.plat5.authorizer).
 		if hasOperator && p.Slot == plugin.SlotOperatorAuthorizer && len(p.Manifest.Fragments.Operator) == 0 {
-			if rawAuthz, ok := p.Manifest.Fragments.Plat5["authorizer"]; ok {
+			rawAuthz, ok := p.Manifest.Fragments.Local["authorizer"]
+			if !ok {
+				rawAuthz, ok = p.Manifest.Fragments.Plat5["authorizer"]
+			}
+			if ok {
 				rendered, err := renderAny(p.Manifest.Name+":operator.authorizer", rawAuthz, ctx)
 				if err != nil {
 					return nil, err
@@ -410,7 +457,8 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 			}
 		}
 
-		// 4. Apply fragments.local (with operator-idp slot remapping idp → operator.idp).
+		// 4. Apply fragments.local (with operator-idp slot remapping idp → operator.idp
+		// and operator-authorizer omitting customer-plane authorizer: wiring).
 		if len(p.Manifest.Fragments.Local) > 0 {
 			rendered, err := renderAny(p.Manifest.Name+":fragments.local", p.Manifest.Fragments.Local, ctx)
 			if err != nil {
@@ -420,13 +468,18 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 				if p.Slot == plugin.SlotOperatorIdP {
 					patch = remapLocalIdPToOperator(patch)
 				}
-				// Ensure secret prompt values are never written into plat5.local.yml.
-				if err := assertNoSecrets(p, resolvedPrompts, patch); err != nil {
-					return nil, err
+				if p.Slot == plugin.SlotOperatorAuthorizer {
+					patch = omitMapKey(patch, "authorizer")
 				}
-				localBytes, err = MergeYAMLNode(localBytes, patch)
-				if err != nil {
-					return nil, fmt.Errorf("%s: merge plat5.local.yml: %w", p.Manifest.Name, err)
+				if len(patch) > 0 {
+					// Ensure secret prompt values are never written into plat5.local.yml.
+					if err := assertNoSecrets(p, resolvedPrompts, patch); err != nil {
+						return nil, err
+					}
+					localBytes, err = MergeYAMLNode(localBytes, patch)
+					if err != nil {
+						return nil, fmt.Errorf("%s: merge plat5.local.yml: %w", p.Manifest.Name, err)
+					}
 				}
 			}
 		}
@@ -470,19 +523,15 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		}
 		if p.Manifest.Fragments.Compose != "" {
 			inc := joinRel(targetDir, p.Manifest.Fragments.Compose)
-			if p.Manifest.Type == plugin.TypeAuthorizer || p.Manifest.Type == plugin.TypeIdP || p.Manifest.Type == plugin.TypeObservability {
-				infraIncludes = append(infraIncludes, inc)
-			} else {
-				appIncludes = append(appIncludes, inc)
-			}
+			appIncludes = append(appIncludes, inc)
 		}
 		if p.Slot == plugin.SlotCustomerConsole && p.Manifest.App.Web != "" {
 			customerWeb = strings.TrimRight(p.Manifest.App.Web, "/")
 		}
 		if p.Slot == plugin.SlotOperatorConsole && p.Manifest.App.Web != "" {
 			operatorWeb = strings.TrimRight(p.Manifest.App.Web, "/")
-			if p.Manifest.App.Compose != "" {
-				operatorConsoleC = joinRel(targetDir, p.Manifest.App.Compose)
+			if p.Manifest.Fragments.Compose != "" {
+				operatorConsoleC = joinRel(targetDir, p.Manifest.Fragments.Compose)
 			}
 		}
 
@@ -495,6 +544,9 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 			// Omit optional templated env entries whose prompt resolved to empty.
 			if strings.Contains(e.Value, "[[") && strings.TrimSpace(val) == "" {
 				continue
+			}
+			if e.Secret && len(val) >= 4 {
+				allSecrets = append(allSecrets, secretEntry{plugin: p.Manifest.Name, value: val})
 			}
 			envEntries = append(envEntries, plugin.EnvEntry{
 				Name:    e.Name,
@@ -513,6 +565,29 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		}
 	}
 
+	// When an external authorizer is active, strip RBAC-only kinds.<k>.bind_creator
+	// keys (presets set bind_creator: false for RBAC; control-plane rejects it with authorizer:).
+	if routegen.HasExternalAuthorizer(plat5Bytes) {
+		var top struct {
+			Kinds map[string]map[string]any `yaml:"kinds"`
+		}
+		if yaml.Unmarshal(plat5Bytes, &top) == nil {
+			kindPatch := map[string]any{}
+			for kName, km := range top.Kinds {
+				if _, has := km["bind_creator"]; has {
+					kindPatch[kName] = map[string]any{"bind_creator": nil}
+				}
+			}
+			if len(kindPatch) > 0 {
+				var err error
+				plat5Bytes, err = MergeYAMLNode(plat5Bytes, map[string]any{"kinds": kindPatch})
+				if err != nil {
+					return nil, fmt.Errorf("strip kinds.*.bind_creator: %w", err)
+				}
+			}
+		}
+	}
+
 	// Verify requires.kinds against assembled plat5.yml.
 	assembledKinds := extractKindNames(plat5Bytes)
 	for _, p := range ordered {
@@ -524,38 +599,55 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 	}
 
 	// Stage 4d: Run routegen.Generate for identity & audit using assembled kinds + claimed routes.
+	// On Day-2 add, preserve existing services/identity.yml and services/audit.yml untouched
+	// unless kinds, external-authorizer mode, permission_separator, or claimed routes changed.
 	kinds, err := routegen.ReadKinds(plat5Bytes)
 	if err != nil {
 		return nil, fmt.Errorf("plat5.yml kinds: %w", err)
 	}
-	parsedServices := map[string]any{}
-	for rel, raw := range serviceFiles {
-		var m map[string]any
-		if err := yaml.Unmarshal(raw, &m); err != nil {
-			return nil, fmt.Errorf("%s: %w", rel, err)
-		}
-		for svcName, body := range m {
-			if svcName != routegen.Identity && svcName != routegen.Audit {
-				if _, dup := parsedServices[svcName]; dup {
-					return nil, fmt.Errorf("duplicate service %q (in %s)", svcName, rel)
-				}
-				parsedServices[svcName] = body
-			}
-		}
+	parsedServices, err := parseNonCoreServices(serviceFiles)
+	if err != nil {
+		return nil, err
 	}
 	claimed := routegen.ClaimedRoutesFromServices(kinds, parsedServices)
-	idFile, auditFile := routegen.Generate(kinds, routegen.Options{
-		PermissionSeparator: permSep,
-		Exclude:             claimed,
-		ExternalAuthorizer:  routegen.HasExternalAuthorizer(plat5Bytes),
-	})
-	for _, gen := range []routegen.File{idFile, auditFile} {
-		rel := "services/" + gen.Service + ".yml"
-		rendered, err := routegen.Render(gen, nil)
-		if err != nil {
-			return nil, fmt.Errorf("render %s: %w", rel, err)
+	sort.Strings(claimed)
+	afterExternalAuthz := routegen.HasExternalAuthorizer(plat5Bytes)
+
+	regenNeeded := !isAdd ||
+		len(serviceFiles["services/identity.yml"]) == 0 ||
+		len(serviceFiles["services/audit.yml"]) == 0 ||
+		!reflect.DeepEqual(beforeKinds, kinds) ||
+		beforeExternalAuthz != afterExternalAuthz ||
+		beforePermSep != permSep ||
+		!reflect.DeepEqual(beforeClaimed, claimed)
+
+	if regenNeeded {
+		excludes := append([]string(nil), claimed...)
+		if isAdd && len(existing.RouteExcludes) > 0 {
+			excludes = append(excludes, existing.RouteExcludes...)
 		}
-		serviceFiles[rel] = rendered
+		idFile, auditFile := routegen.Generate(kinds, routegen.Options{
+			PermissionSeparator: permSep,
+			Exclude:             excludes,
+			ExternalAuthorizer:  afterExternalAuthz,
+		})
+		for _, gen := range []routegen.File{idFile, auditFile} {
+			rel := "services/" + gen.Service + ".yml"
+			var kept map[string]any
+			if isAdd {
+				if prevBytes := existing.ServiceFiles[rel]; len(prevBytes) > 0 {
+					kept, err = routegen.KeepFromBytes(prevBytes, gen.Service)
+					if err != nil {
+						return nil, fmt.Errorf("keep %s: %w", rel, err)
+					}
+				}
+			}
+			rendered, err := routegen.Render(gen, kept)
+			if err != nil {
+				return nil, fmt.Errorf("render %s: %w", rel, err)
+			}
+			serviceFiles[rel] = rendered
+		}
 	}
 
 	// Ensure plat5.yml lists every service file in deterministic order.
@@ -624,8 +716,15 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 	if err := validateAssembledPlat5(plat5Bytes, serviceFiles); err != nil {
 		return nil, err
 	}
-	if _, err := config.Parse(localBytes); err != nil {
+	parsedLocal, err := config.Parse(localBytes)
+	if err != nil {
 		return nil, fmt.Errorf("assembled plat5.local.yml invalid: %w", err)
+	}
+	if !spec.NoAuth && !spec.NoOperatorAuth && (len(parsedLocal.Versions) > 0 || len(parsedLocal.Source) > 0) {
+		envMap := buildInMemoryEnv(envLocalBytes, envEntries)
+		if _, err := config.ResolveWithEnv(parsedLocal, filepath.Join("/project", config.FileName), config.Overrides{}, envMap); err != nil {
+			return nil, fmt.Errorf("assembled plat5.local.yml invalid: %w", err)
+		}
 	}
 	if len(allSecrets) > 0 {
 		checkBytes := func(rel string, data []byte) error {
@@ -800,8 +899,12 @@ func baseLocalYML(spec Spec, hasOperator bool) []byte {
 	}
 	b.WriteString("modules:\n")
 	fmt.Fprintf(&b, "  auth: %t\n", !spec.NoAuth)
-	fmt.Fprintf(&b, "  observability: %t\n", !spec.NoObservability)
 	fmt.Fprintf(&b, "  operator: %t\n", hasOperator)
+	obsMode := config.ObservabilityLocal
+	if spec.NoObservability {
+		obsMode = config.ObservabilityOff
+	}
+	fmt.Fprintf(&b, "observability:\n  mode: %s\n", obsMode)
 	return []byte(b.String())
 }
 
@@ -1059,6 +1162,7 @@ func renderString(name, src string, ctx *TemplateContext) (string, error) {
 		"trimPrefix": strings.TrimPrefix,
 		"join":       strings.Join,
 		"perm":       ctx.Perm,
+		"base64":     func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) },
 	}
 	t, err := template.New(name).Delims("[[", "]]").Funcs(funcs).Option("missingkey=zero").Parse(src)
 	if err != nil {
@@ -1154,6 +1258,8 @@ func mergeEnvFile(existing []byte, entries []plugin.EnvEntry, includeValues bool
 		}
 		if includeValues {
 			fmt.Fprintf(&b, "%s=%s\n", e.Name, e.Value)
+		} else if !e.Secret && e.Value != "" {
+			fmt.Fprintf(&b, "%s=%s\n", e.Name, e.Value)
 		} else {
 			fmt.Fprintf(&b, "%s=\n", e.Name)
 		}
@@ -1219,21 +1325,91 @@ func isWithinDir(root, target string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-func promptSeparatorValue(p *plugin.Plugin) string {
-	for _, pr := range p.Manifest.Prompts {
-		if pr.Key != "separator" {
-			continue
+func resolveAuthorizerSeparator(p *plugin.Plugin) (string, error) {
+	raw := strings.TrimSpace(p.Manifest.Capabilities.PermissionSeparator)
+	if raw == "" {
+		return "", nil
+	}
+	if strings.Contains(raw, "[[") {
+		prompts := map[string]string{}
+		for _, pr := range p.Manifest.Prompts {
+			v := strings.TrimSpace(p.Prompts[pr.Key])
+			if v == "" && pr.Default != "" && !strings.Contains(pr.Default, "[[") {
+				v = strings.TrimSpace(pr.Default)
+			}
+			prompts[pr.Key] = v
 		}
-		val := strings.TrimSpace(p.Prompts[pr.Key])
-		if val == "" {
-			val = strings.TrimSpace(pr.Default)
+		rendered, err := renderString(p.Manifest.Name+":capabilities.permission_separator", raw, &TemplateContext{Prompt: prompts})
+		if err != nil {
+			return "", err
 		}
-		switch val {
-		case ":", "_", ".", "-":
-			return val
+		raw = strings.TrimSpace(rendered)
+	}
+	if raw == "" {
+		return "", nil
+	}
+	if err := config.ValidatePermissionSeparator(raw); err != nil {
+		return "", err
+	}
+	return raw, nil
+}
+
+func parseNonCoreServices(serviceFiles map[string][]byte) (map[string]any, error) {
+	parsed := map[string]any{}
+	for rel, raw := range serviceFiles {
+		var m map[string]any
+		if err := yaml.Unmarshal(raw, &m); err != nil {
+			return nil, fmt.Errorf("%s: %w", rel, err)
+		}
+		for svcName, body := range m {
+			if svcName != routegen.Identity && svcName != routegen.Audit {
+				if _, dup := parsed[svcName]; dup {
+					return nil, fmt.Errorf("duplicate service %q (in %s)", svcName, rel)
+				}
+				parsed[svcName] = body
+			}
 		}
 	}
-	return ""
+	return parsed, nil
+}
+
+func omitMapKey(in map[string]any, drop string) map[string]any {
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		if k != drop {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func buildInMemoryEnv(existing []byte, entries []plugin.EnvEntry) map[string]string {
+	out := map[string]string{}
+	for _, line := range strings.Split(string(existing), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "export ")
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
+			v = v[1 : len(v)-1]
+		}
+		if k != "" {
+			out[k] = v
+		}
+	}
+	for _, e := range entries {
+		if _, exists := out[e.Name]; !exists {
+			out[e.Name] = e.Value
+		}
+	}
+	return out
 }
 
 func serviceOrderRank(rel string) int {
