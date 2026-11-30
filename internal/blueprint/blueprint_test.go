@@ -115,6 +115,21 @@ func TestMatrixBuildAndValidate(t *testing.T) {
 		if err != nil || !strings.Contains(string(wf), "${{ github.sha }}") {
 			t.Fatalf("workflow corrupted: %v\n%s", err, wf)
 		}
+
+		// Verify Cerbos assembled in hybrid mode: authorizer.roles_property + roles without permissions + hybrid identity routes.
+		p5, _ := os.ReadFile(filepath.Join(dir, "plat5.yml"))
+		p5s := string(p5)
+		if !strings.Contains(p5s, "roles_property: cerbos.roles") || !strings.Contains(p5s, "creator_role: admin") {
+			t.Fatalf("expected hybrid cerbos plat5.yml:\n%s", p5s)
+		}
+		if strings.Contains(p5s, "custom_roles:") {
+			t.Fatalf("hybrid cerbos plat5.yml should strip custom_roles:\n%s", p5s)
+		}
+		idYML, _ := os.ReadFile(filepath.Join(dir, "services", "identity.yml"))
+		ids := string(idYML)
+		if !strings.Contains(ids, "/bindings") || !strings.Contains(ids, "/groups") || strings.Contains(ids, "/permissions") {
+			t.Fatalf("expected hybrid identity routes (bindings+groups, no /permissions):\n%s", ids)
+		}
 	})
 
 	t.Run("saas + topaz + bun-effect adapts permission_separator to underscore", func(t *testing.T) {

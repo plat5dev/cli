@@ -39,10 +39,14 @@ type Options struct {
 	// Exclude omits matching generated routes (each entry is "<METHOD> /path",
 	// for example "POST /orgs"). Matched by HTTP method and path shape.
 	Exclude []string
-	// ExternalAuthorizer omits built-in RBAC routes (bindings, groups, roles,
-	// permissions) because identity returns 404 for them when top-level
-	// authorizer is configured.
+	// ExternalAuthorizer marks an external AuthZEN PDP deployment.
+	// When HybridAuthorizer is false (full external mode), built-in RBAC routes
+	// (bindings, groups, roles, permissions) are omitted.
+	// When HybridAuthorizer is true (authorizer + roles), bindings, groups, and
+	// read-only roles routes are kept while custom-role mutations and
+	// /permissions are omitted.
 	ExternalAuthorizer bool
+	HybridAuthorizer   bool
 }
 
 // Prefix is the kind's permission prefix: its list_permission without
@@ -237,7 +241,9 @@ func Generate(kinds []Kind, opts Options) (identity, audit File) {
 		if k.Root() {
 			routes = append(routes, Route{Path: "/membership", Upstream: prefix + "/members/{member.id}", Methods: []Method{{"DELETE", anyMember}}})
 		}
-		if !opts.ExternalAuthorizer {
+		managesRoles := !opts.ExternalAuthorizer || opts.HybridAuthorizer
+		customRolesRoutes := !opts.ExternalAuthorizer
+		if managesRoles {
 			routes = append(routes,
 				Route{Path: "/bindings", Methods: []Method{{"GET", read}, {"POST", write}}},
 				Route{Path: "/bindings/{binding_id}", Methods: []Method{{"PATCH", write}, {"DELETE", write}}},
@@ -249,9 +255,9 @@ func Generate(kinds []Kind, opts Options) (identity, audit File) {
 			Route{Path: "/service-accounts/{service_account_id}/keys", Methods: []Method{{"GET", write}, {"POST", write}}},
 			Route{Path: "/service-accounts/{service_account_id}/keys/{key_id}", Methods: []Method{{"PATCH", write}, {"DELETE", write}}},
 		)
-		if !opts.ExternalAuthorizer {
+		if managesRoles {
 			rolesRoute := Route{Path: "/roles", Methods: []Method{{"GET", anyMember}}}
-			if k.Root() {
+			if k.Root() && customRolesRoutes {
 				rolesRoute.Methods = append(rolesRoute.Methods, Method{"POST", write})
 			}
 			routes = append(routes, rolesRoute)
@@ -261,11 +267,15 @@ func Generate(kinds []Kind, opts Options) (identity, audit File) {
 				Route{Path: "/invites", Methods: []Method{{"GET", write}, {"POST", write}}},
 				Route{Path: "/invites/{invite_id}", Methods: []Method{{"DELETE", write}}},
 			)
-			if !opts.ExternalAuthorizer {
-				routes = append(routes,
-					Route{Path: "/roles/{role_id}", Methods: []Method{{"GET", anyMember}, {"PATCH", write}, {"DELETE", write}}},
-					Route{Path: "/permissions", Methods: []Method{{"GET", read}}},
-				)
+			if managesRoles {
+				roleItemMethods := []Method{{"GET", anyMember}}
+				if customRolesRoutes {
+					roleItemMethods = append(roleItemMethods, Method{"PATCH", write}, Method{"DELETE", write})
+				}
+				routes = append(routes, Route{Path: "/roles/{role_id}", Methods: roleItemMethods})
+			}
+			if customRolesRoutes {
+				routes = append(routes, Route{Path: "/permissions", Methods: []Method{{"GET", read}}})
 			}
 			routes = append(routes,
 				Route{Path: "/security-policy", Methods: []Method{{"GET", read}, {"PATCH", write}}},
@@ -273,7 +283,7 @@ func Generate(kinds []Kind, opts Options) (identity, audit File) {
 				Route{Path: "/members/{member_id}", Methods: []Method{{"GET", anyMember}, {"DELETE", write}}},
 				Route{Path: "/members/{member_id}/status", Methods: []Method{{"PATCH", write}}},
 			)
-			if !opts.ExternalAuthorizer {
+			if managesRoles {
 				routes = append(routes,
 					Route{Path: "/groups", Methods: []Method{{"GET", read}, {"POST", write}}},
 					Route{Path: "/groups/{group_id}", Methods: []Method{{"GET", read}, {"PATCH", write}, {"DELETE", write}}},
@@ -682,6 +692,9 @@ func WriteFiles(opts Options, paths ...string) ([]string, error) {
 	if !genOpts.ExternalAuthorizer {
 		genOpts.ExternalAuthorizer = HasExternalAuthorizer(docs...)
 	}
+	if genOpts.ExternalAuthorizer && !genOpts.HybridAuthorizer {
+		genOpts.HybridAuthorizer = HasRoles(docs...)
+	}
 	if claimed := claimedRoutes(kinds, docs, paths); len(claimed) > 0 {
 		genOpts.Exclude = append(append([]string(nil), opts.Exclude...), claimed...)
 	}
@@ -723,6 +736,26 @@ func HasExternalAuthorizer(docs ...[]byte) bool {
 		}
 		if v, ok := top["authorizer"]; ok {
 			has = v != nil
+		}
+	}
+	return has
+}
+
+// HasRoles reports whether the merged plat5.yml docs declare a non-empty
+// top-level `roles` map.
+func HasRoles(docs ...[]byte) bool {
+	has := false
+	for _, data := range docs {
+		var top map[string]any
+		if err := yaml.Unmarshal(data, &top); err != nil {
+			continue
+		}
+		if v, ok := top["roles"]; ok {
+			if m, ok := v.(map[string]any); ok && len(m) > 0 {
+				has = true
+			} else {
+				has = false
+			}
 		}
 	}
 	return has

@@ -334,12 +334,14 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 	var (
 		beforeKinds         []routegen.Kind
 		beforeExternalAuthz bool
+		beforeHybridAuthz   bool
 		beforePermSep       string
 		beforeClaimed       []string
 	)
 	if isAdd {
 		beforePermSep = existing.PermissionSep
 		beforeExternalAuthz = routegen.HasExternalAuthorizer(existing.Plat5YML)
+		beforeHybridAuthz = beforeExternalAuthz && routegen.HasRoles(existing.Plat5YML)
 		if bk, err := routegen.ReadKinds(existing.Plat5YML); err == nil {
 			beforeKinds = bk
 			if beforeSvcs, err := parseNonCoreServices(existing.ServiceFiles); err == nil {
@@ -565,24 +567,55 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		}
 	}
 
-	// When an external authorizer is active, strip RBAC-only kinds.<k>.bind_creator
-	// keys (presets set bind_creator: false for RBAC; control-plane rejects it with authorizer:).
+	// Reconcile RBAC-only fields when an external authorizer is active:
+	// - Full external (authorizer without roles): strip kinds.<k>.bind_creator.
+	// - Hybrid (authorizer with roles): strip roles.<r>.permissions and custom_roles
+	//   so the external PDP is the single source of truth for role→action rules.
 	if routegen.HasExternalAuthorizer(plat5Bytes) {
-		var top struct {
-			Kinds map[string]map[string]any `yaml:"kinds"`
-		}
-		if yaml.Unmarshal(plat5Bytes, &top) == nil {
-			kindPatch := map[string]any{}
-			for kName, km := range top.Kinds {
-				if _, has := km["bind_creator"]; has {
-					kindPatch[kName] = map[string]any{"bind_creator": nil}
+		if routegen.HasRoles(plat5Bytes) {
+			var top struct {
+				Roles       map[string]map[string]any `yaml:"roles"`
+				CustomRoles any                       `yaml:"custom_roles"`
+			}
+			if yaml.Unmarshal(plat5Bytes, &top) == nil {
+				patch := map[string]any{}
+				rolePatch := map[string]any{}
+				for rName, rm := range top.Roles {
+					if _, has := rm["permissions"]; has {
+						rolePatch[rName] = map[string]any{"permissions": nil}
+					}
+				}
+				if len(rolePatch) > 0 {
+					patch["roles"] = rolePatch
+				}
+				if top.CustomRoles != nil {
+					patch["custom_roles"] = nil
+				}
+				if len(patch) > 0 {
+					var err error
+					plat5Bytes, err = MergeYAMLNode(plat5Bytes, patch)
+					if err != nil {
+						return nil, fmt.Errorf("strip hybrid RBAC fields: %w", err)
+					}
 				}
 			}
-			if len(kindPatch) > 0 {
-				var err error
-				plat5Bytes, err = MergeYAMLNode(plat5Bytes, map[string]any{"kinds": kindPatch})
-				if err != nil {
-					return nil, fmt.Errorf("strip kinds.*.bind_creator: %w", err)
+		} else {
+			var top struct {
+				Kinds map[string]map[string]any `yaml:"kinds"`
+			}
+			if yaml.Unmarshal(plat5Bytes, &top) == nil {
+				kindPatch := map[string]any{}
+				for kName, km := range top.Kinds {
+					if _, has := km["bind_creator"]; has {
+						kindPatch[kName] = map[string]any{"bind_creator": nil}
+					}
+				}
+				if len(kindPatch) > 0 {
+					var err error
+					plat5Bytes, err = MergeYAMLNode(plat5Bytes, map[string]any{"kinds": kindPatch})
+					if err != nil {
+						return nil, fmt.Errorf("strip kinds.*.bind_creator: %w", err)
+					}
 				}
 			}
 		}
@@ -612,12 +645,14 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 	claimed := routegen.ClaimedRoutesFromServices(kinds, parsedServices)
 	sort.Strings(claimed)
 	afterExternalAuthz := routegen.HasExternalAuthorizer(plat5Bytes)
+	afterHybridAuthz := afterExternalAuthz && routegen.HasRoles(plat5Bytes)
 
 	regenNeeded := !isAdd ||
 		len(serviceFiles["services/identity.yml"]) == 0 ||
 		len(serviceFiles["services/audit.yml"]) == 0 ||
 		!reflect.DeepEqual(beforeKinds, kinds) ||
 		beforeExternalAuthz != afterExternalAuthz ||
+		beforeHybridAuthz != afterHybridAuthz ||
 		beforePermSep != permSep ||
 		!reflect.DeepEqual(beforeClaimed, claimed)
 
@@ -630,6 +665,7 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 			PermissionSeparator: permSep,
 			Exclude:             excludes,
 			ExternalAuthorizer:  afterExternalAuthz,
+			HybridAuthorizer:    afterHybridAuthz,
 		})
 		for _, gen := range []routegen.File{idFile, auditFile} {
 			rel := "services/" + gen.Service + ".yml"

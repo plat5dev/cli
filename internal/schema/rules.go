@@ -25,12 +25,23 @@ func checkStaticRules(instance any) []FieldError {
 		errs = append(errs, FieldError{Path: path, Message: msg})
 	}
 
-	// External authorizer: kinds.<k>.bind_creator cannot be set when an external authorizer is configured.
-	if authz, ok := cfg["authorizer"]; ok && authz != nil {
-		for kName, kRaw := range kinds {
-			if km, ok := kRaw.(map[string]any); ok {
-				if _, has := km["bind_creator"]; has {
-					add(fmt.Sprintf("kinds.%s.bind_creator", kName), "cannot be set when an external authorizer is configured")
+	// External authorizer rules:
+	// - Full external (authorizer without roles): kinds.<k>.bind_creator is forbidden.
+	// - Hybrid (authorizer with roles): roles_property cannot start with reserved subject properties.
+	if authzRaw, ok := cfg["authorizer"]; ok && authzRaw != nil {
+		if len(roles) == 0 {
+			for kName, kRaw := range kinds {
+				if km, ok := kRaw.(map[string]any); ok {
+					if _, has := km["bind_creator"]; has {
+						add(fmt.Sprintf("kinds.%s.bind_creator", kName), "cannot be set when authorizer is configured without roles")
+					}
+				}
+			}
+		} else if authzMap, ok := authzRaw.(map[string]any); ok {
+			if prop, ok := authzMap["roles_property"].(string); ok && prop != "" {
+				first := strings.SplitN(prop, ".", 2)[0]
+				if first == "root_id" || first == "member_type" {
+					add("authorizer.roles_property", fmt.Sprintf("cannot start with reserved subject property %q", first))
 				}
 			}
 		}
