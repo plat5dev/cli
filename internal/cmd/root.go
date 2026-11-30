@@ -57,9 +57,9 @@ func Execute() error {
 }
 
 func init() {
-	rootCmd.PersistentFlags().StringVar(&flagControlPlaneURL, "control-plane-url", "", "Control plane admin URL (or PLAT5_CONTROL_PLANE_URL). Default: the local one, "+defaultControlPlaneURL)
-	rootCmd.PersistentFlags().StringVar(&flagToken, "token", "", "Control plane bearer token / JWT (or PLAT5_TOKEN)")
-	rootCmd.PersistentFlags().StringVar(&flagAdminToken, "admin-token", "", "Control plane admin token (or PLAT5_ADMIN_TOKEN; alias for --token)")
+	rootCmd.PersistentFlags().StringVar(&flagControlPlaneURL, "control-plane-url", "", "Control plane admin URL (or PLAT5_CONTROL_PLANE_URL). Default: plat5.local.yml, else "+defaultControlPlaneURL)
+	rootCmd.PersistentFlags().StringVar(&flagToken, "token", "", "Control plane bearer token / JWT (or PLAT5_TOKEN). Default: plat5.local.yml admin_token, else "+config.DefaultAdminToken)
+	rootCmd.PersistentFlags().StringVar(&flagAdminToken, "admin-token", "", "Control plane admin token (or PLAT5_ADMIN_TOKEN; alias for --token). Default: plat5.local.yml admin_token, else "+config.DefaultAdminToken)
 	rootCmd.PersistentFlags().StringVar(&flagTokenFile, "token-file", "", "Path to a file containing a bearer token / JWT (or PLAT5_TOKEN_FILE)")
 	rootCmd.PersistentFlags().StringVar(&flagTokenCmd, "token-cmd", "", "External command printing a bearer token / JWT to stdout (or PLAT5_TOKEN_CMD)")
 	rootCmd.PersistentFlags().StringVar(&flagOIDCAudience, "oidc-audience", "", "Audience requested for CI OIDC tokens (or PLAT5_OIDC_AUDIENCE; default: control-plane URL)")

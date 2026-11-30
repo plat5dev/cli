@@ -154,6 +154,28 @@ func TestInitNoneSlotSemantics(t *testing.T) {
 			t.Fatalf("expected conflict error, got %v", err)
 		}
 	})
+
+	t.Run("customer-console-none-preserved-in-reproduce", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "custom-ui")
+		out, err := runNewInit(t,
+			dir,
+			"--sources", root,
+			"--version", "plat5=v0.19.0",
+			"--version", "auth=v0.4.2",
+			"--preset", "minimal",
+			"--service", "bun-effect-service:api",
+			"--customer-console", "none",
+			"--operator", "none",
+			"--observability", "none",
+			"-y",
+		)
+		if err != nil {
+			t.Fatalf("init failed: %v\n%s", err, out)
+		}
+		if !strings.Contains(out, "--customer-console none") {
+			t.Errorf("Reproduce output dropped --customer-console none:\n%s", out)
+		}
+	})
 }
 
 func TestInitSourcesAndOwnerGuard(t *testing.T) {

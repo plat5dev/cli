@@ -315,7 +315,7 @@ func executeBlueprintInit(res *registry.Resolver, opts *initOptions, dir, recipe
 		for _, rawRef := range refs {
 			rawRef = strings.TrimSpace(rawRef)
 			if rawRef == "" || strings.EqualFold(rawRef, "none") || (slot == plugin.SlotOperatorAuthZ && strings.EqualFold(rawRef, "disabled")) {
-				if strings.EqualFold(rawRef, "none") && (slot == plugin.SlotAuth || slot == plugin.SlotObservability || slot == plugin.SlotOperatorAuth) {
+				if strings.EqualFold(rawRef, "none") && (slot == plugin.SlotAuth || slot == plugin.SlotObservability || slot == plugin.SlotOperatorAuth || slot == plugin.SlotCustomerConsole || slot == plugin.SlotOperatorConsole || slot == plugin.SlotOperatorAuthZ) {
 					selectedRefs[slot] = append(selectedRefs[slot], "none")
 				}
 				continue

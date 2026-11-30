@@ -73,7 +73,7 @@ Then it makes sure there is something to call with, through identity's routes at
 ```
 my-app is running.
 
-  Customer console  http://localhost:3001  dev@example.com / password
+  Web app           http://localhost:3001  dev@example.com / password
   Operator console  http://localhost:5412  operator@example.com / password
 
 Plat5
@@ -172,7 +172,7 @@ routes:                            # optional plat5 routes generate settings
 
 app:                               # your app; plat5 start runs it after Plat5
   compose: ./docker-compose.yml
-  web: http://localhost:3001       # its browser origin: allowed to sign in with local Auth
+  web: http://localhost:3001       # its browser origin: wires local Auth redirect allowlists and Gateway CORS
 
 operator:                          # the operator module
   config: ./operator.yml           # the operator gateway's CONFIG_FILE; required with the module

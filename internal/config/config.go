@@ -232,7 +232,8 @@ func (b OperatorIdPBlock) AnySet() bool {
 type AppBlock struct {
 	// Compose is the app's compose file. Empty: you run the app yourself.
 	Compose string `yaml:"compose"`
-	// Web is the app's browser origin, allowed to sign in with local Auth.
+	// Web is the app's browser origin, wired into local Auth redirect allowlists
+	// and Gateway CORS_ALLOWED_ORIGINS.
 	Web string `yaml:"web"`
 }
 

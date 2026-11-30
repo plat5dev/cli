@@ -147,6 +147,23 @@ func ConfigPath() (string, error) {
 
 // CacheDir returns $XDG_CACHE_HOME/plat5/registries.
 func CacheDir() (string, error) {
+	base, err := xdgCacheHome()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "plat5", "registries"), nil
+}
+
+// ArchiveCacheDir returns $XDG_CACHE_HOME/plat5/archives.
+func ArchiveCacheDir() (string, error) {
+	base, err := xdgCacheHome()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "plat5", "archives"), nil
+}
+
+func xdgCacheHome() (string, error) {
 	base := strings.TrimSpace(os.Getenv("XDG_CACHE_HOME"))
 	if base == "" {
 		home, err := os.UserHomeDir()
@@ -155,7 +172,7 @@ func CacheDir() (string, error) {
 		}
 		base = filepath.Join(home, ".cache")
 	}
-	return filepath.Join(base, "plat5", "registries"), nil
+	return base, nil
 }
 
 // LoadConfig loads registries.yml, implicitly ensuring the default official registry exists.
@@ -298,7 +315,8 @@ func (r *Resolver) loadRegistries() ([]loadedRegistry, error) {
 	return out, nil
 }
 
-// Update refreshes cached index(es). Empty name updates all registries.
+// Update refreshes cached index(es) and clears cached plugin archives.
+// Empty name updates all registries.
 func (r *Resolver) Update(name string) error {
 	refs, err := r.ListRegistries()
 	if err != nil {
@@ -316,6 +334,9 @@ func (r *Resolver) Update(name string) error {
 	}
 	if name != "" && !found {
 		return fmt.Errorf("unknown registry %q", name)
+	}
+	if archiveDir, err := ArchiveCacheDir(); err == nil {
+		_ = os.RemoveAll(archiveDir)
 	}
 	return nil
 }
@@ -711,26 +732,65 @@ func (r *Resolver) resolveSource(src, wantSHA256 string) (*plugin.Plugin, error)
 	return r.fetchArchivePlugin(display, archiveURL, subdir, wantSHA256)
 }
 
-func (r *Resolver) fetchArchivePlugin(display, archiveURL, subdir, wantSHA256 string) (*plugin.Plugin, error) {
-	tmp, err := os.MkdirTemp("", "plat5-plugin-*")
-	if err != nil {
-		return nil, err
+func (r *Resolver) fetchCachedArchive(display, archiveURL, wantSHA256 string) ([]byte, error) {
+	wantSHA256 = strings.TrimSpace(wantSHA256)
+	archiveDir, _ := ArchiveCacheDir()
+	var cachePath, etagPath string
+	if archiveDir != "" {
+		urlSum := sha256.Sum256([]byte(archiveURL))
+		key := hex.EncodeToString(urlSum[:])
+		cachePath = filepath.Join(archiveDir, key+".tar.gz")
+		etagPath = filepath.Join(archiveDir, key+".etag")
+		if st, err := os.Stat(cachePath); err == nil {
+			if wantSHA256 != "" {
+				if data, rerr := os.ReadFile(cachePath); rerr == nil && sha256Matches(data, wantSHA256) {
+					return data, nil
+				}
+			} else if time.Since(st.ModTime()) < 15*time.Minute {
+				if data, rerr := os.ReadFile(cachePath); rerr == nil {
+					return data, nil
+				}
+			}
+		}
 	}
-	cleanup := func() { _ = os.RemoveAll(tmp) }
 
 	req, err := http.NewRequest(http.MethodGet, archiveURL, nil)
 	if err != nil {
-		cleanup()
 		return nil, err
 	}
+	if etagPath != "" && cachePath != "" {
+		if _, err := os.Stat(cachePath); err == nil {
+			if etag, err := os.ReadFile(etagPath); err == nil && len(bytes.TrimSpace(etag)) > 0 {
+				req.Header.Set("If-None-Match", strings.TrimSpace(string(etag)))
+			}
+		}
+	}
+
 	resp, err := r.client().Do(req)
 	if err != nil {
-		cleanup()
+		// Offline fallback to cached archive when present and checksum-valid.
+		if cachePath != "" {
+			if data, rerr := os.ReadFile(cachePath); rerr == nil {
+				if wantSHA256 == "" || sha256Matches(data, wantSHA256) {
+					return data, nil
+				}
+			}
+		}
 		return nil, fmt.Errorf("download %s: %w", display, err)
 	}
 	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotModified && cachePath != "" {
+		if data, rerr := os.ReadFile(cachePath); rerr == nil {
+			if wantSHA256 != "" && !sha256Matches(data, wantSHA256) {
+				sum := sha256.Sum256(data)
+				return nil, fmt.Errorf("%s: sha256 mismatch (got %s, want %s)", display, hex.EncodeToString(sum[:]), wantSHA256)
+			}
+			_ = os.Chtimes(cachePath, time.Now(), time.Now())
+			return data, nil
+		}
+	}
 	if resp.StatusCode != http.StatusOK {
-		cleanup()
 		if resp.StatusCode == http.StatusNotFound && strings.HasPrefix(archiveURL, r.githubBase()+"/") {
 			return nil, fmt.Errorf("download %s: HTTP 404 (for private repos, use a Git URL such as git@github.com:owner/repo.git)", display)
 		}
@@ -738,17 +798,72 @@ func (r *Resolver) fetchArchivePlugin(display, archiveURL, subdir, wantSHA256 st
 	}
 	body, err := readAllLimited(resp.Body, maxArchiveBytes)
 	if err != nil {
-		cleanup()
 		return nil, fmt.Errorf("download %s: %w", display, err)
 	}
 	if wantSHA256 != "" {
 		sum := sha256.Sum256(body)
 		got := hex.EncodeToString(sum[:])
-		if !strings.EqualFold(got, strings.TrimSpace(wantSHA256)) {
-			cleanup()
+		if !strings.EqualFold(got, wantSHA256) {
 			return nil, fmt.Errorf("%s: sha256 mismatch (got %s, want %s)", display, got, wantSHA256)
 		}
 	}
+	if cachePath != "" {
+		if err := writeFileAtomic(cachePath, body, 0o644); err == nil {
+			if etag := resp.Header.Get("ETag"); etag != "" {
+				_ = writeFileAtomic(etagPath, []byte(etag), 0o644)
+			}
+		}
+	}
+	return body, nil
+}
+
+func sha256Matches(data []byte, want string) bool {
+	sum := sha256.Sum256(data)
+	return strings.EqualFold(hex.EncodeToString(sum[:]), strings.TrimSpace(want))
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+func (r *Resolver) fetchArchivePlugin(display, archiveURL, subdir, wantSHA256 string) (*plugin.Plugin, error) {
+	body, err := r.fetchCachedArchive(display, archiveURL, wantSHA256)
+	if err != nil {
+		return nil, err
+	}
+	tmp, err := os.MkdirTemp("", "plat5-plugin-*")
+	if err != nil {
+		return nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(tmp) }
+
 	if err := extractTarGz(bytes.NewReader(body), tmp); err != nil {
 		cleanup()
 		return nil, fmt.Errorf("extract %s: %w", display, err)

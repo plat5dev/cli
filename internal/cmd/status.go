@@ -84,8 +84,8 @@ func printSummary(stk *stack.Stack, st state.State) {
 	w := &table{}
 
 	fmt.Printf("%s is running.\n\n", c.ProjectID)
-	if web := customerConsole(stk, st); web != "" {
-		w.row("Customer console", web, loginHint(stk, config.DevEmail))
+	if web := appWeb(stk, st); web != "" {
+		w.row("Web app", web, loginHint(stk, config.DevEmail))
 	}
 	if web := operatorConsole(stk, st); web != "" {
 		note := ""
@@ -127,9 +127,13 @@ func printSummary(stk *stack.Stack, st state.State) {
 	fmt.Println()
 }
 
-// customerConsole is the customer console's origin, when the last start ran it.
-func customerConsole(stk *stack.Stack, st state.State) string {
-	if st.AppCompose == "" {
+// appWeb is the app's browser origin (app.web), shown when apps are running or
+// when no app.compose is configured (custom frontend running outside Docker).
+func appWeb(stk *stack.Stack, st state.State) string {
+	if stk.Config.AppWeb == "" {
+		return ""
+	}
+	if stk.Config.AppCompose != "" && st.AppCompose == "" {
 		return ""
 	}
 	return stk.Config.AppWeb
@@ -144,9 +148,9 @@ func operatorConsole(stk *stack.Stack, st state.State) string {
 	return stk.Config.OperatorWeb
 }
 
-// printOpen ends plat5 start: where to go next, when there's a console to open.
+// printOpen ends plat5 start: where to go next, when there's a web app to open.
 func printOpen(stk *stack.Stack, st state.State) {
-	web := customerConsole(stk, st)
+	web := appWeb(stk, st)
 	if web == "" {
 		return
 	}

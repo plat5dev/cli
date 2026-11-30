@@ -92,6 +92,9 @@ var applyCmd = &cobra.Command{
 for the gateway's replicas to load the new revision, and say where they stand.
 A replica that refused it exits 1, though the revision is applied.
 
+Against the local stack, plat5.local.yml's control-plane URL and admin_token
+(default dev-admin-token) are used automatically with no flags.
+
 Pass -f multiple times to merge environment overlays (plat5 apply -f plat5.yml -f plat5.prod.yml).
 A saved plan (plat5 plan -out plan.json) applies as it is, with no prompt.
 --auto-approve skips the prompt. A blocked plan never applies.`,

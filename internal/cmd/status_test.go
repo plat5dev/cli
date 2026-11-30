@@ -44,7 +44,7 @@ func TestSummary(t *testing.T) {
 	out := captureStdout(t, func() { printSummary(summaryStack(t), st) })
 	want := `demo is running.
 
-  Customer console  http://localhost:3001  dev@example.com / password
+  Web app           http://localhost:3001  dev@example.com / password
   Operator console  http://localhost:5412  operator@example.com / password
 
 Plat5
@@ -78,5 +78,24 @@ Dev person  dev@example.com
 	}
 	if out := captureStdout(t, func() { printOpen(summaryStack(t), st) }); out != "Open http://localhost:3001 and sign in as dev@example.com / password.\n" {
 		t.Errorf("open: %q", out)
+	}
+
+	// Custom frontend with app.web and no app.compose still shows Web app.
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	f, err := config.Parse([]byte("project_id: custom\nversions: {plat5: v0.9.0, auth: v0.2.2}\nmodules: {operator: false}\napp: {web: \"http://localhost:3001\"}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := config.Resolve(f, filepath.Join(t.TempDir(), config.FileName), config.Overrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	customStk, err := stack.New(r, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out = captureStdout(t, func() { printSummary(customStk, state.State{}) })
+	if !strings.Contains(out, "  Web app        http://localhost:3001  dev@example.com / password\n") {
+		t.Errorf("custom frontend summary:\n%s", out)
 	}
 }

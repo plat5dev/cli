@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/plat5dev/cli/internal/plugin"
 )
@@ -249,4 +250,100 @@ func writeLocalReg(t *testing.T, dir, name, pDir string) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+func TestArchiveTarballCacheReuseETagAndClearOnUpdate(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	tarBytes, _ := makeTarGz(t, map[string]string{
+		"repo-master/preset/a/plat5.plugin.yml": "schema: 1\nname: a\ntype: preset\ndescription: A\n",
+		"repo-master/preset/b/plat5.plugin.yml": "schema: 1\nname: b\ntype: preset\ndescription: B\n",
+	})
+
+	archiveHits := 0
+	sawIfNoneMatch := ""
+	returnNotModified := false
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch {
+		case strings.HasSuffix(req.URL.Path, "/archive/master.tar.gz"):
+			archiveHits++
+			if inm := req.Header.Get("If-None-Match"); inm != "" {
+				sawIfNoneMatch = inm
+			}
+			if returnNotModified && req.Header.Get("If-None-Match") == `"tar-v1"` {
+				return &http.Response{StatusCode: http.StatusNotModified, Body: io.NopCloser(strings.NewReader(""))}, nil
+			}
+			hdr := make(http.Header)
+			hdr.Set("ETag", `"tar-v1"`)
+			return &http.Response{StatusCode: http.StatusOK, Header: hdr, Body: io.NopCloser(bytes.NewReader(tarBytes))}, nil
+		case strings.HasSuffix(req.URL.Path, "/registry.yml"):
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("schema: 1\nname: official\nentries: []\n"))}, nil
+		default:
+			return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("not found"))}, nil
+		}
+	})}
+
+	res1 := &Resolver{GitHubBase: "https://gh.test", HTTPClient: client, CLIVersion: "0.19.0"}
+	// First resolve downloads master.tar.gz once.
+	p1, err := res1.Resolve("plat5dev/registry//preset/a@master")
+	if err != nil {
+		t.Fatalf("first resolve: %v", err)
+	}
+	p1.Close()
+	if archiveHits != 1 {
+		t.Fatalf("archiveHits = %d, want 1", archiveHits)
+	}
+
+	// Second resolve (different subdir, fresh Resolver simulating back-to-back init --dry-run + init) hits local cache!
+	res2 := &Resolver{GitHubBase: "https://gh.test", HTTPClient: client, CLIVersion: "0.19.0"}
+	p2, err := res2.Resolve("plat5dev/registry//preset/b@master")
+	if err != nil {
+		t.Fatalf("second resolve: %v", err)
+	}
+	p2.Close()
+	if archiveHits != 1 {
+		t.Fatalf("expected cache hit with zero extra HTTP calls, got archiveHits = %d", archiveHits)
+	}
+
+	// Expire cache mtime and verify ETag 304 Not Modified reuses cached tarball.
+	archiveDir, err := ArchiveCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(archiveDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-30 * time.Minute)
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".tar.gz") {
+			if err := os.Chtimes(filepath.Join(archiveDir, e.Name()), past, past); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	returnNotModified = true
+	p3, err := res2.Resolve("plat5dev/registry//preset/a@master")
+	if err != nil {
+		t.Fatalf("revalidated resolve: %v", err)
+	}
+	p3.Close()
+	if archiveHits != 2 || sawIfNoneMatch != `"tar-v1"` {
+		t.Fatalf("expected ETag revalidation (hits=%d, If-None-Match=%q)", archiveHits, sawIfNoneMatch)
+	}
+
+	// Resolver.Update clears the archive cache so the next resolve downloads fresh.
+	returnNotModified = false
+	if err := res2.Update(""); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	p4, err := res2.Resolve("plat5dev/registry//preset/a@master")
+	if err != nil {
+		t.Fatalf("post-update resolve: %v", err)
+	}
+	p4.Close()
+	if archiveHits != 3 {
+		t.Fatalf("expected fresh download after Update, got archiveHits = %d", archiveHits)
+	}
 }

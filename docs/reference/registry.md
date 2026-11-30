@@ -133,7 +133,7 @@ registries:
 ```
 
 - **Default registry:** When `registries.yml` does not exist or omits `official`, `plat5dev/registry` is implicitly active as the default.
-- **Caching:** Fetched `registry.yml` indexes are cached under `$XDG_CACHE_HOME/plat5/registries/<name>/` with HTTP `ETag` / `If-None-Match` conditional requests (TTL: 15 minutes unless `plat5 registry update` is run).
+- **Caching:** Fetched `registry.yml` indexes are cached under `$XDG_CACHE_HOME/plat5/registries/<name>/` and downloaded `.tar.gz` plugin archives are cached under `$XDG_CACHE_HOME/plat5/archives/`, both with a 15-minute TTL, HTTP `ETag` / `If-None-Match` revalidation, and offline fallback. Running `plat5 registry update` refreshes cached indexes and clears cached archives.
 - **Offline fallback:** If the network is unreachable, the CLI falls back to the cached index, and finally to a minimal embedded fallback snapshot compiled into the binary for the default registry.
 - **Local contributor workflow:** Passing `--sources <dir>` (e.g. `plat5 init my-app --sources ..`) automatically resolves `../registry` as the default registry and `../template-<name>` for any external official repos present in `<dir>`, using the exact same code path as a local third-party registry.
 
