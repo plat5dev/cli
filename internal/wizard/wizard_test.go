@@ -72,9 +72,9 @@ func TestWizardQuickstartFlowAndBackNav(t *testing.T) {
 	if m.step != stepPreset || !m.customMode {
 		t.Fatalf("expected stepPreset in custom mode, got step=%v custom=%v", m.step, m.customMode)
 	}
-	// Walk through custom steps: preset (saas) → auth (down to auth0) → authz (down to cerbos)
-	// → services (toggle go-fiber-tasks-api on) → operator (enabled) → operator-auth (plat5-auth)
-	// → op-authz (disabled) → consoles → observability (local-lgtm) → ci/deploy (toggle github-actions) → confirm.
+	// Walk through custom steps: preset (saas) → idp (down to auth0) → authorizer (down to cerbos)
+	// → services (toggle go-fiber-tasks-api on) → operator (enabled) → operator-idp (plat5-auth)
+	// → operator-authorizer (disabled) → consoles → observability (local-lgtm) → ci/deploy (toggle github-actions) → confirm.
 	m = sendKey(m, "enter") // preset
 	m = sendKey(m, "down")  // auth0
 	m = sendKey(m, "enter")
@@ -84,8 +84,8 @@ func TestWizardQuickstartFlowAndBackNav(t *testing.T) {
 	m = sendKey(m, "space") // toggle go-fiber-tasks-api
 	m = sendKey(m, "enter") // services done
 	m = sendKey(m, "enter") // operator: enabled
-	m = sendKey(m, "enter") // operator auth: plat5-auth
-	m = sendKey(m, "enter") // operator authz: disabled
+	m = sendKey(m, "enter") // operator-idp: plat5-auth
+	m = sendKey(m, "enter") // operator-authorizer: disabled
 	m = sendKey(m, "enter") // consoles done
 	m = sendKey(m, "enter") // observability: local-lgtm
 	m = sendKey(m, "space") // toggle github-actions
@@ -118,19 +118,19 @@ func TestWizardQuickstartFlowAndBackNav(t *testing.T) {
 func TestWizardOperatorNoneAndAuthNone(t *testing.T) {
 	cat := loadTestCatalog(t)
 
-	// Case 1: --operator none hides operator-console and skips operator-auth/authz.
+	// Case 1: --operator none hides operator-console and skips operator-idp/operator-authorizer.
 	m := NewModel(cat, Options{Dir: "no-op-app"})
 	for i := 0; i < len(m.choices); i++ {
 		m = sendKey(m, "down")
 	}
 	m = sendKey(m, "enter") // custom
 	m = sendKey(m, "enter") // preset
-	// Select auth = none (last choice).
+	// Select idp = none (last choice).
 	for i := 0; i < len(m.choices); i++ {
 		m = sendKey(m, "down")
 	}
-	m = sendKey(m, "enter") // auth = none
-	m = sendKey(m, "enter") // authz
+	m = sendKey(m, "enter") // idp = none
+	m = sendKey(m, "enter") // authorizer
 	m = sendKey(m, "enter") // services
 	m = sendKey(m, "down")  // operator = none
 	m = sendKey(m, "enter")
@@ -154,29 +154,29 @@ func TestWizardOperatorNoneAndAuthNone(t *testing.T) {
 		t.Fatalf("unexpected none result: %+v", res)
 	}
 
-	// Case 2: operator enabled + operator-auth none keeps operator enabled with operator-auth=none.
+	// Case 2: operator enabled + operator-idp none keeps operator enabled with operator-idp=none.
 	m2 := NewModel(cat, Options{Dir: "op-no-auth"})
 	for i := 0; i < len(m2.choices); i++ {
 		m2 = sendKey(m2, "down")
 	}
 	m2 = sendKey(m2, "enter") // custom
 	m2 = sendKey(m2, "enter") // preset
-	m2 = sendKey(m2, "enter") // auth
-	m2 = sendKey(m2, "enter") // authz
+	m2 = sendKey(m2, "enter") // idp
+	m2 = sendKey(m2, "enter") // authorizer
 	m2 = sendKey(m2, "enter") // services
 	m2 = sendKey(m2, "enter") // operator = enabled
 	for i := 0; i < len(m2.choices); i++ {
 		m2 = sendKey(m2, "down")
 	}
-	m2 = sendKey(m2, "enter") // operator-auth = none
-	m2 = sendKey(m2, "enter") // operator-authz = disabled
+	m2 = sendKey(m2, "enter") // operator-idp = none
+	m2 = sendKey(m2, "enter") // operator-authorizer = disabled
 	m2 = sendKey(m2, "enter") // consoles
 	m2 = sendKey(m2, "enter") // obs
 	m2 = sendKey(m2, "enter") // ci/deploy
 	m2 = sendKey(m2, "enter") // confirm
 	res2 := m2.Result()
 	if res2.NoOperator || len(res2.Slots[plugin.SlotOperatorIdP]) != 1 || res2.Slots[plugin.SlotOperatorIdP][0] != "none" {
-		t.Fatalf("unexpected operator-auth=none result: %+v", res2)
+		t.Fatalf("unexpected operator-idp=none result: %+v", res2)
 	}
 }
 

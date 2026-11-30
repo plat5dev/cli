@@ -10,9 +10,9 @@ This doc defines the rules for `plat5 init`, `plat5 add`, plugins, and registrie
 
 ## Principles
 
-1. **First-party uses the community system.** Official plugins (`go-fiber-api`, `auth0`, `cerbos`, `grafana-cloud`, `stripe-billing`, `github-actions`, …) are authored in the exact same `plat5.plugin.yml` format and distributed through the exact same `registry.yml` mechanism as third-party plugins. The only special thing about the official registry (`plat5dev/registry`) is that it is preconfigured as the default.
+1. **First-party uses the community system.** Official plugins (`go-fiber-tasks-api`, `auth0`, `cerbos`, `grafana-cloud`, `stripe-billing`, `github-actions`, …) are authored in the exact same `plat5.plugin.yml` format and distributed through the exact same `registry.yml` mechanism as third-party plugins. The only special thing about the official registry (`plat5dev/registry`) is that it is preconfigured as the default.
 2. **Protocols are the boundaries, not source-code branches.** Layers compose at open standards—RFC 9068 JWT/JWKS for authentication, OpenID AuthZEN 1.0 for authorization, OTLP for telemetry, and Docker Compose `include:` for local runtime—not by templating `if auth0 && cerbos` conditionals across service source files.
-3. **Multi-service by default (plug-and-play DDD slices).** Plat5's gateway routes to any number of independent services (`services/*.yml`). `type: service` plugins are `0..N`: a project can start with one API starter (`plat5 init --service go-fiber-api`) and add polyglot domain slices anytime (`plat5 add stripe-billing`, `plat5 add notifications`, or `plat5 add go-fiber-api --as orders`). Every slice shares the project's tenancy tree, authn, authz, audit log, rate limits, and OTEL tracing.
+3. **Multi-service by default (plug-and-play DDD slices).** Plat5's gateway routes to any number of independent services (`services/*.yml`). `type: service` plugins are `0..N`: a project can start with one API starter (`plat5 init --service go-fiber-tasks-api`) and add polyglot domain slices anytime (`plat5 add stripe-billing`, `plat5 add notifications`, or `plat5 add go-fiber-service --as orders`). Every slice shares the project's tenancy tree, authn, authz, audit log, rate limits, and OTEL tracing.
 4. **Declarative and safe.** Running `plat5 init` or `plat5 add` executes no untrusted plugin scripts. Plugins declare manifests, static files, `[[ ]]` templates, prompts, optional read-only HTTP verification probes, and structured YAML merge-patches.
 5. **Projects own what init/add writes.** Generated services, policies, Compose files, and CI workflows belong to the project, not to a runtime dependency.
 6. **Valid before touching disk.** Every assembled `plat5.yml` and its `services/*.yml`—including cross-service route collision checks—are validated in memory against Plat5's embedded JSON Schemas before a single file is written.
@@ -71,13 +71,13 @@ Both `plat5 init` and `plat5 add` execute the same six stages. Stages 1–5 perf
               optionally run read-only verify HTTP probes.
 4. Assemble   Apply fragments in deterministic order to build an in-memory Plan:
                 a. preset             → base plat5.yml (kinds, roles, rate_limits)
-                b. authz              → patch plat5.yml (keep RBAC or set authorizer: + null RBAC)
+                b. authorizer         → patch plat5.yml (keep RBAC or set authorizer: + null RBAC)
                 c. service (0..N)     → copy each service dir, render services/<name>.yml with
                                         resolved permission_separator, merge optional permissions/
                                         roles/operator routes, add compose include
                 d. routegen.Generate  → synthesize services/identity.yml + services/audit.yml
                                         for the assembled kinds, separator, and claimed routes
-                e. auth / operator    → patch plat5.local.yml and operator.yml
+                e. idp / operator     → patch plat5.local.yml and operator.yml
                 f. consoles           → copy console dirs, wire origins & compose includes
                 g. observability      → patch plat5.local.yml (modules / observability / otel)
                 h. ci / deploy        → render additive workflows, overlays, deploy files
@@ -91,7 +91,7 @@ Both `plat5 init` and `plat5 add` execute the same six stages. Stages 1–5 perf
 
 ### Why `routegen.Generate` runs in Stage 4d
 
-Running `routegen.Generate` after `preset`, `authz`, and all `service` plugins guarantees two things automatically:
+Running `routegen.Generate` after `preset`, `authorizer`, and all `service` plugins guarantees two things automatically:
 
 - **Permission separator adaptation:** If an authorizer declares `capabilities.permission_separator: "_"` (e.g. Topaz, which forbids `:`), `services/identity.yml`, `services/audit.yml`, and every `[[.Perm "billing" "read"]]` in `services/*.yml` and `plat5.yml` use `_` consistently, and `routes.permission_separator: "_"` is written to `plat5.local.yml`.
 - **Claimed-route deduplication:** If a service plugin wraps a lifecycle route such as `POST /orgs`, `routegen.Generate` omits it from `services/identity.yml` automatically.
@@ -110,9 +110,9 @@ Because `blueprint.Build` emits an explicit `Plan` (`CreateFile`, `MergeYAML`, `
 
 ```bash
 plat5 add stripe-billing                  # type: service inferred from manifest → billing/ + services/billing.yml
-plat5 add go-fiber-api --as orders        # instantiate a generic starter under a custom service name
+plat5 add go-fiber-service --as orders    # instantiate a bare starter under a custom service name
 plat5 add github-actions                  # type: ci inferred → .github/workflows/*
-plat5 add okta --slot operator-auth       # disambiguate slot when a type can attach to either plane
+plat5 add okta --slot operator-idp        # disambiguate slot when a type can attach to either plane
 plat5 add stripe-billing --dry-run        # preview file diff and config changes without writing
 ```
 

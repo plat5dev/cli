@@ -17,7 +17,7 @@ service_name: billing
 
 requires:
   kinds: [organization]
-  authz: any
+  authorizer_style: any
   operator: false
 
 conflicts: []
@@ -194,7 +194,7 @@ Using `[[ ]]` instead of `{{ }}` avoids delimiter collisions with GitHub Actions
 | `.PermissionSeparator` | `string` | Active separator (`:` or `_` / `.` / `-`) |
 | `.Perm "billing" "read"` | `func(...string) string` | Joins segments with `.PermissionSeparator` (`billing:read` or `billing_read`) |
 | `.Prompt.<key>` | `any` | Answered prompt value for the current plugin |
-| `.Slot` | `string` | Target slot (`auth`, `operator-auth`, `authz`, `operator-authz`, `service`, …) |
+| `.Slot` | `string` | Target slot (`idp`, `operator-idp`, `authorizer`, `operator-authorizer`, `service`, …) |
 | `.Selected.<slot>` | `string` | Selected plugin name in a single-select slot |
 | `.Services` | `[]string` | Service names present in the assembled project |
 | `.HasOperator` | `bool` | Whether the operator module is enabled |
@@ -226,12 +226,12 @@ Because multiple `type: service` plugins (and multiple instances via `--as <name
 
 ### Slot mapping for `idp` and `authorizer`
 
-A single `type: idp` plugin (e.g. `okta`) can fill `auth` (`--auth okta`), `operator-auth` (`--operator-auth okta`), or both:
+A single `type: idp` plugin (e.g. `okta`) can fill `idp` (`--idp okta`), `operator-idp` (`--operator-idp okta`), or both:
 
-- In slot `auth`, `fragments.local.idp` writes to `plat5.local.yml`'s top-level `idp:` block.
-- In slot `operator-auth`, the engine remaps `fragments.local.idp` → `operator.idp` (unless the plugin explicitly sets `fragments.local.operator.idp`).
+- In slot `idp`, `fragments.local.idp` writes to `plat5.local.yml`'s top-level `idp:` block.
+- In slot `operator-idp`, the engine remaps `fragments.local.idp` → `operator.idp` (unless the plugin explicitly sets `fragments.local.operator.idp`).
 
-Similarly, a `type: authorizer` plugin can fill `authz` (`plat5.yml`), `operator-authz` (`operator.yml`), or both.
+Similarly, a `type: authorizer` plugin can fill `authorizer` (`plat5.yml`), `operator-authorizer` (`operator.yml`), or both.
 
 ## Copied files and automatic exclusions
 
@@ -288,13 +288,13 @@ fragments:
       name_claims: [name, nickname]
 ```
 
-### 2. Generic API Starter (`template-go-fiber-api/plat5.plugin.yml`)
+### 2. Generic API Starter (`services/go-fiber-tasks-api/plat5.plugin.yml`)
 
-Can be installed once as `api` (default `service_name: api`) or instantiated multiple times with `plat5 add go-fiber-api --as orders`:
+Can be installed once as `api` (default `service_name: api`) or instantiated multiple times with `plat5 add go-fiber-service --as orders`:
 
 ```yaml
 schema: 1
-name: go-fiber-api
+name: go-fiber-tasks-api
 type: service
 service_name: api
 description: Go + Fiber reference API (project tasks and user profile)

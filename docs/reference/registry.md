@@ -21,14 +21,14 @@ entries:
         cli: ">=0.20.0"
         path: idp/auth0
 
-  - id: go-fiber-api
+  - id: go-fiber-tasks-api
     type: service
-    description: Go + Fiber reference API
-    tags: [go, fiber, starter]
+    description: Go + Fiber tasks & profile reference API
+    tags: [go, fiber, tasks, reference]
     versions:
       - version: 1.0.0
         cli: ">=0.20.0"
-        source: plat5dev/template-go-fiber-api@v1.0.0
+        source: plat5dev/templates//services/go-fiber-tasks-api@master
 
   - id: stripe-billing
     type: service
@@ -86,11 +86,11 @@ entries:
 When resolving an entry without an explicit `@version`, the CLI walks `versions` in semver descending order and selects the **first version whose `cli:` constraint matches the running CLI** (dev builds match all `cli:` floors, matching [cliversion.go](../../internal/config/cliversion.go)).
 
 - If an entry exists in the registry but *no* version matches the running CLI, the wizard shows it as unavailable with `(requires plat5 >=X.Y.Z)` and explicit flag selection returns an upgrade hint rather than failing on an unknown manifest key.
-- Pinning an exact version (`--auth auth0@1.0.0`) bypasses auto-selection and checks its `cli:` constraint directly.
+- Pinning an exact version (`--idp auth0@1.0.0`) bypasses auto-selection and checks its `cli:` constraint directly.
 
 ## Plugin reference syntax
 
-Every slot flag (`--preset`, `--service`, `--auth`, `--authz`, `--operator-auth`, `--operator-authz`, `--customer-console`, `--operator-console`, `--observability`, `--ci`, `--deploy`, `--recipe`) and `plat5 add <ref>` accept the same reference forms:
+Every slot flag (`--preset`, `--service`, `--idp`, `--authorizer`, `--operator-idp`, `--operator-authorizer`, `--customer-console`, `--operator-console`, `--observability`, `--ci`, `--deploy`, `--recipe`) and `plat5 add <ref>` accept the same reference forms:
 
 | Form | Example | Resolution |
 |------|---------|------------|
@@ -135,7 +135,7 @@ registries:
 - **Default registry:** When `registries.yml` does not exist or omits `official`, `plat5dev/registry` is implicitly active as the default.
 - **Caching:** Fetched `registry.yml` indexes are cached under `$XDG_CACHE_HOME/plat5/registries/<name>/` and downloaded `.tar.gz` plugin archives are cached under `$XDG_CACHE_HOME/plat5/archives/`, both with a 15-minute TTL, HTTP `ETag` / `If-None-Match` revalidation, and offline fallback. Running `plat5 registry update` refreshes cached indexes and clears cached archives.
 - **Offline fallback:** If the network is unreachable, the CLI falls back to the cached index, and finally to a minimal embedded fallback snapshot compiled into the binary for the default registry.
-- **Local contributor workflow:** Passing `--sources <dir>` (e.g. `plat5 init my-app --sources ..`) automatically resolves `../registry` as the default registry and `../template-<name>` for any external official repos present in `<dir>`, using the exact same code path as a local third-party registry.
+- **Local contributor workflow:** Passing `--sources <dir>` (e.g. `plat5 init my-app --sources ..`) automatically resolves `../registry` as the default registry and `../templates` for any official template plugins present in `<dir>`, using the exact same code path as a local third-party registry.
 
 ## CLI commands
 
