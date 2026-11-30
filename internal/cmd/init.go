@@ -108,7 +108,7 @@ templates from sibling checkouts in that directory.`,
 	f.StringVar(&opts.ref, "ref", "", "Git ref of downloaded plugins/templates (default master; or PLAT5_TEMPLATE_REF)")
 	f.StringVar(&opts.sourcesDir, "sources", "", "Resolve first-party repos from sibling checkouts in this directory (plat5, auth, operator, registry, templates)")
 	f.StringVar(&opts.projectID, "project-id", "", "Project id written to plat5.local.yml (default: the directory's name)")
-	f.StringArrayVar(&opts.versions, "version", nil, "Pin an image: plat5=v0.19.0 (repeatable; default the latest tag)")
+	f.StringArrayVar(&opts.versions, "version", nil, "Pin an image: plat5=v0.20.0 (repeatable; default the latest tag)")
 	f.BoolVarP(&opts.yes, "yes", "y", false, "Don't prompt; use defaults and flags")
 	f.BoolVar(&opts.force, "force", false, "Overwrite existing files")
 	f.BoolVar(&opts.dryRun, "dry-run", false, "Preview planned files without writing to disk")

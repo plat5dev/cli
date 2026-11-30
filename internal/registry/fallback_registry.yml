@@ -15,7 +15,7 @@ entries:
 
   - id: saas
     type: preset
-    description: organization -> project, default-deny projects, guest invites
+    description: organization -> project, default-deny projects
     tags: [saas, rbac]
     versions:
       - version: 1.0.0
@@ -33,8 +33,8 @@ entries:
 
   - id: public
     type: preset
-    description: organization (subdomain host) -> project
-    tags: [subdomain, public]
+    description: organization -> project (public routes and edge-proxy subdomains)
+    tags: [public]
     versions:
       - version: 1.0.0
         cli: ">=0.18.0"

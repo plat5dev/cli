@@ -46,7 +46,7 @@ entries:
     versions:
       - version: 1.0.0
         cli: ">=0.20.0"
-        plat5: ">=0.19.0"
+        plat5: ">=0.20.0"
         path: authorizer/cerbos
 ```
 
@@ -76,7 +76,7 @@ entries:
 |-------|----------|------|
 | `version` | yes | Semver (`X.Y.Z`). |
 | `cli` | no | CLI compatibility constraint (`">=0.20.0"`, or range `">=0.20.0 <1.0.0"`). |
-| `plat5` | no | Optional Plat5 server compatibility constraint (`">=0.19.0"`). |
+| `plat5` | no | Optional Plat5 server compatibility constraint (`">=0.20.0"`). |
 | `path` | one of `path` / `source` | Subdirectory inside this registry repository (e.g. `idp/auth0`). |
 | `source` | one of `path` / `source` | External plugin location: `owner/repo@ref`, `owner/repo//subdir@ref`, or `https://…/archive.tar.gz`. |
 | `sha256` | no | Optional tarball checksum verified before extraction. |
