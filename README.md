@@ -152,7 +152,7 @@ project_id: my-app                 # plat5 init --project-id, else the directory
 cli: ">=0.20.0"                    # the oldest plat5 CLI that reads this file
 
 versions:                          # image tags; plat5 init writes the latest of each
-  plat5: v0.20.0
+  plat5: v0.21.0
   auth: v0.4.2                     # also the operator IdP's
   operator: v0.10.0
 

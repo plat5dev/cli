@@ -18,7 +18,7 @@ import (
 // Every integration and starter template works with it out of the box; edit
 // plat5.yml and run `plat5 routes generate` anytime to reshape your hierarchy,
 // roles, custom roles, policy claims, or rate limits.
-const DefaultPlat5YML = `# Plat5 deployment config (https://plat5.dev/docs/reference/config/plat5-yml).
+const DefaultPlat5YML = `# Plat5 deployment config (https://plat5.com/docs/reference/config/plat5-yml).
 deletion_grace: 30d
 reserved_slugs: [new, settings, api, admin]
 
@@ -239,12 +239,20 @@ func BuildExample(spec Spec, exampleDir, exampleRef string) (*Plan, error) {
 		return nil, fmt.Errorf("example %s: %w", exampleRef, err)
 	}
 
-	// Stamp project_id, versions, and source into plat5.local.yml.
+	// Stamp project_id, cli floor, versions, and source into plat5.local.yml.
 	if len(localBytes) == 0 {
 		localBytes = baseLocalYML(spec, true)
 	} else {
 		patch := map[string]any{
 			"project_id": spec.ProjectID,
+		}
+		var head struct {
+			CLI string `yaml:"cli"`
+		}
+		_ = yaml.Unmarshal(localBytes, &head)
+		curCLI := strings.TrimSpace(head.CLI)
+		if curCLI == "" || (config.IsValidCLIConstraint(curCLI) && !config.MinVersionAtLeast(curCLI, config.SchemaVersion)) {
+			patch["cli"] = ">=" + config.SchemaVersion
 		}
 		if len(spec.Sources) > 0 {
 			srcMap := map[string]any{}

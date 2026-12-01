@@ -30,10 +30,10 @@ var devNoticeSaid bool
 // UpgradeHint is how to get a newer CLI.
 const UpgradeHint = "brew upgrade plat5, or curl -fsSL https://plat5.com/install.sh | sh"
 
-var semverRE = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)`)
+var exactSemverRE = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
 
 func parseSemver(v string) ([3]int, bool) {
-	m := semverRE.FindStringSubmatch(strings.TrimSpace(v))
+	m := exactSemverRE.FindStringSubmatch(strings.TrimSpace(v))
 	if m == nil {
 		return [3]int{}, false
 	}
@@ -44,10 +44,124 @@ func parseSemver(v string) ([3]int, bool) {
 	return out, true
 }
 
-func semverLess(a, b [3]int) bool {
+func cmpSemver(a, b [3]int) int {
 	for i := range a {
-		if a[i] != b[i] {
-			return a[i] < b[i]
+		if a[i] < b[i] {
+			return -1
+		}
+		if a[i] > b[i] {
+			return 1
+		}
+	}
+	return 0
+}
+
+type cliClause struct {
+	op  string
+	ver [3]int
+}
+
+// parseCLIConstraint parses space-separated comparator clauses such as
+// ">=0.20.0" or ">=0.20.0 <1.0.0" (also tolerating a space between an
+// operator and its version).
+func parseCLIConstraint(req string) ([]cliClause, bool) {
+	fields := strings.Fields(req)
+	if len(fields) == 0 {
+		return nil, true
+	}
+	var out []cliClause
+	for i := 0; i < len(fields); i++ {
+		tok := fields[i]
+		var op, rest string
+		switch {
+		case strings.HasPrefix(tok, ">="):
+			op, rest = ">=", tok[2:]
+		case strings.HasPrefix(tok, "<="):
+			op, rest = "<=", tok[2:]
+		case strings.HasPrefix(tok, ">"):
+			op, rest = ">", tok[1:]
+		case strings.HasPrefix(tok, "<"):
+			op, rest = "<", tok[1:]
+		default:
+			return nil, false
+		}
+		if rest == "" {
+			if i+1 >= len(fields) {
+				return nil, false
+			}
+			i++
+			rest = fields[i]
+		}
+		ver, ok := parseSemver(rest)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, cliClause{op: op, ver: ver})
+	}
+	return out, true
+}
+
+func (c cliClause) matches(have [3]int) bool {
+	cmp := cmpSemver(have, c.ver)
+	switch c.op {
+	case ">=":
+		return cmp >= 0
+	case ">":
+		return cmp > 0
+	case "<=":
+		return cmp <= 0
+	case "<":
+		return cmp < 0
+	default:
+		return false
+	}
+}
+
+// MatchesCLIConstraint reports whether cliVer satisfies a space-separated
+// semver constraint such as ">=0.20.0" or ">=0.20.0 <1.0.0".
+// Empty constraints match everything; non-semver dev builds match every valid constraint.
+func MatchesCLIConstraint(cliVer, constraint string) bool {
+	constraint = strings.TrimSpace(constraint)
+	if constraint == "" {
+		return true
+	}
+	clauses, ok := parseCLIConstraint(constraint)
+	if !ok {
+		return false
+	}
+	have, ok := parseSemver(cliVer)
+	if !ok {
+		return true
+	}
+	for _, c := range clauses {
+		if !c.matches(have) {
+			return false
+		}
+	}
+	return true
+}
+
+// IsValidCLIConstraint reports whether constraint is empty or a valid
+// space-separated CLI version constraint.
+func IsValidCLIConstraint(constraint string) bool {
+	_, ok := parseCLIConstraint(strings.TrimSpace(constraint))
+	return ok
+}
+
+// MinVersionAtLeast reports whether constraint is a valid CLI version constraint
+// whose lower bound is at least floor (for example ">=0.20.0" against "0.20.0").
+func MinVersionAtLeast(constraint, floor string) bool {
+	clauses, ok := parseCLIConstraint(strings.TrimSpace(constraint))
+	if !ok || len(clauses) == 0 {
+		return false
+	}
+	floorVer, ok := parseSemver(floor)
+	if !ok {
+		return false
+	}
+	for _, c := range clauses {
+		if (c.op == ">=" || c.op == ">") && cmpSemver(c.ver, floorVer) >= 0 {
+			return true
 		}
 	}
 	return false
@@ -66,16 +180,17 @@ func checkCLI(data []byte) error {
 	return CheckMinVersion(req, "this project")
 }
 
-// CheckMinVersion checks whether CLIVersion satisfies a ">=X.Y.Z" constraint.
-// Non-release builds ("dev") pass every constraint and print a one-time notice.
+// CheckMinVersion checks whether CLIVersion satisfies a constraint such as
+// ">=X.Y.Z" or ">=X.Y.Z <A.B.C". Non-release builds ("dev") pass every valid
+// constraint and print a one-time notice.
 func CheckMinVersion(req, source string) error {
 	req = strings.TrimSpace(req)
 	if req == "" {
 		return nil
 	}
-	min, ok := parseSemver(strings.TrimSpace(strings.TrimPrefix(req, ">=")))
-	if !strings.HasPrefix(req, ">=") || !ok {
-		return fmt.Errorf("cli: %q: want \">=X.Y.Z\", the oldest plat5 CLI %s works with", req, source)
+	clauses, ok := parseCLIConstraint(req)
+	if !ok {
+		return fmt.Errorf("cli: %q: want \">=X.Y.Z\" (or range like \">=X.Y.Z <A.B.C\"), the plat5 CLI version %s works with", req, source)
 	}
 	label := source + " cli"
 	noticeLabel := source + "'s cli"
@@ -91,9 +206,21 @@ func CheckMinVersion(req, source string) error {
 		}
 		return nil
 	}
-	if semverLess(have, min) {
-		return fmt.Errorf("%s needs plat5 %d.%d.%d or newer (%s: %s), and this is plat5 %s. Upgrade: %s",
-			source, min[0], min[1], min[2], label, req, strings.TrimPrefix(CLIVersion, "v"), UpgradeHint)
+	for _, c := range clauses {
+		if c.matches(have) {
+			continue
+		}
+		switch c.op {
+		case ">=":
+			return fmt.Errorf("%s needs plat5 %d.%d.%d or newer (%s: %s), and this is plat5 %s. Upgrade: %s",
+				source, c.ver[0], c.ver[1], c.ver[2], label, req, strings.TrimPrefix(CLIVersion, "v"), UpgradeHint)
+		case ">":
+			return fmt.Errorf("%s needs plat5 newer than %d.%d.%d (%s: %s), and this is plat5 %s. Upgrade: %s",
+				source, c.ver[0], c.ver[1], c.ver[2], label, req, strings.TrimPrefix(CLIVersion, "v"), UpgradeHint)
+		default:
+			return fmt.Errorf("%s requires plat5 %s (%s: %s), and this is plat5 %s",
+				source, req, label, req, strings.TrimPrefix(CLIVersion, "v"))
+		}
 	}
 	return nil
 }

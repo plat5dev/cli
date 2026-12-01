@@ -1,10 +1,15 @@
 package registry
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/plat5dev/cli/internal/plugin"
 )
@@ -118,5 +123,125 @@ entries:
 `)
 	if _, err := ParseIndex(good); err != nil {
 		t.Fatalf("expected valid example type to pass, got %v", err)
+	}
+}
+
+func TestFetchCachedArchiveCorruptedCacheSkipsIfNoneMatch(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	goodPayload := []byte("valid-tarball-bytes")
+	sum := sha256.Sum256(goodPayload)
+	wantSHA := hex.EncodeToString(sum[:])
+
+	var sawIfNoneMatch string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawIfNoneMatch = r.Header.Get("If-None-Match")
+		if sawIfNoneMatch == `"etag-v1"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"etag-v1"`)
+		_, _ = w.Write(goodPayload)
+	}))
+	defer srv.Close()
+
+	archiveURL := srv.URL + "/plugin.tar.gz"
+	archiveDir, err := ArchiveCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	urlSum := sha256.Sum256([]byte(archiveURL))
+	key := hex.EncodeToString(urlSum[:])
+	cachePath := filepath.Join(archiveDir, key+".tar.gz")
+	etagPath := filepath.Join(archiveDir, key+".etag")
+	if err := os.MkdirAll(archiveDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cachePath, []byte("corrupted-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(etagPath, []byte(`"etag-v1"`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res := &Resolver{HTTPClient: srv.Client()}
+	got, err := res.fetchCachedArchive("demo", archiveURL, wantSHA)
+	if err != nil {
+		t.Fatalf("fetchCachedArchive failed on corrupted cache: %v", err)
+	}
+	if sawIfNoneMatch != "" {
+		t.Fatalf("expected no If-None-Match when cached tarball failed sha256, got %q", sawIfNoneMatch)
+	}
+	if string(got) != string(goodPayload) {
+		t.Fatalf("got %q, want %q", got, goodPayload)
+	}
+	healed, err := os.ReadFile(cachePath)
+	if err != nil || string(healed) != string(goodPayload) {
+		t.Fatalf("cache was not healed: %q %v", healed, err)
+	}
+}
+
+func TestFetchCachedArchiveRemovesStaleETagOn200WithoutETag(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	call := 0
+	var lastIfNoneMatch string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		call++
+		lastIfNoneMatch = r.Header.Get("If-None-Match")
+		if call == 1 {
+			w.Header().Set("ETag", `"v1"`)
+			_, _ = w.Write([]byte("body-v1"))
+			return
+		}
+		// 200 OK without ETag header.
+		_, _ = w.Write([]byte("body-v2"))
+	}))
+	defer srv.Close()
+
+	archiveURL := srv.URL + "/unpinned.tar.gz"
+	archiveDir, err := ArchiveCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	urlSum := sha256.Sum256([]byte(archiveURL))
+	key := hex.EncodeToString(urlSum[:])
+	cachePath := filepath.Join(archiveDir, key+".tar.gz")
+	etagPath := filepath.Join(archiveDir, key+".etag")
+
+	res := &Resolver{HTTPClient: srv.Client()}
+	if _, err := res.fetchCachedArchive("demo", archiveURL, ""); err != nil {
+		t.Fatalf("call 1: %v", err)
+	}
+	if _, err := os.Stat(etagPath); err != nil {
+		t.Fatalf("expected .etag after call 1: %v", err)
+	}
+
+	// Expire the cache (>15m old) and fetch again; server returns 200 without ETag.
+	oldTime := time.Now().Add(-20 * time.Minute)
+	if err := os.Chtimes(cachePath, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	got, err := res.fetchCachedArchive("demo", archiveURL, "")
+	if err != nil {
+		t.Fatalf("call 2: %v", err)
+	}
+	if lastIfNoneMatch != `"v1"` {
+		t.Fatalf("call 2 If-None-Match = %q, want %q", lastIfNoneMatch, `"v1"`)
+	}
+	if string(got) != "body-v2" {
+		t.Fatalf("call 2 body = %q, want body-v2", got)
+	}
+	if _, err := os.Stat(etagPath); !os.IsNotExist(err) {
+		t.Fatalf("expected stale .etag to be removed on 200 without ETag, stat err = %v", err)
+	}
+
+	// Expire again: call 3 must not send any stale If-None-Match.
+	if err := os.Chtimes(cachePath, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := res.fetchCachedArchive("demo", archiveURL, ""); err != nil {
+		t.Fatalf("call 3: %v", err)
+	}
+	if lastIfNoneMatch != "" {
+		t.Fatalf("call 3 sent stale If-None-Match %q", lastIfNoneMatch)
 	}
 }

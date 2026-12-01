@@ -129,6 +129,6 @@ To keep composition fast to test and shared by both `init` and `add`, the implem
 | `internal/registry` | Registry config, index fetching, ETag cache, `cli:` version matching, archive/subdir extraction | Network + cache dir only |
 | `internal/plugin` | `plat5.plugin.yml` parsing, schema validation, compatibility checking | Read-only FS |
 | `internal/blueprint` | Template rendering, YAML fragment merging, `routegen`, in-memory validation, `Plan` generation | Pure (zero TTY, zero stdout, zero disk writes) |
-| `internal/wizard` | Interactive Bubble Tea + `huh` shell (Quickstart vs. Custom, Back navigation, live stack summary, async `verify` spinners) | Terminal UI only |
+| `internal/wizard` | Interactive Bubble Tea + `huh` shell (New project vs. Example, Back navigation, live stack summary, async `verify` spinners) | Terminal UI only |
 
 `internal/cmd/init.go` and `internal/cmd/add.go` are thin adapters binding flags onto command-local structs (no package-global flag state), invoking `wizard` when interactive, calling `blueprint.Build`, and applying the resulting `Plan`.

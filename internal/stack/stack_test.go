@@ -789,3 +789,110 @@ source:
 		t.Fatalf("NoBuild override should use pull_policy: never:\n%s", over)
 	}
 }
+
+func TestOverrideEscapesDollarAndWrites0600(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "operator.yml"), `services:
+  identity:
+    url: http://identity:3000
+authorizer:
+  mode: authzen
+  url: https://pdp.example.com
+  token_env: OPERATOR_AUTHORIZER_TOKEN
+`)
+	writeFile(t, filepath.Join(dir, ".env.local"), "OPERATOR_AUTHORIZER_TOKEN=p@ss$word${RAW}\nOTEL_TOKEN=tok$1$2\n")
+
+	f, err := config.Parse([]byte(`project_id: sec-ov
+versions: {plat5: v0.21.0, auth: v0.4.2, operator: v0.10.0}
+observability:
+  mode: off
+otel:
+  endpoint: https://otlp.example.com
+  headers:
+    Authorization: "Bearer ${OTEL_TOKEN}"
+operator:
+  config: ./operator.yml
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := config.Resolve(f, filepath.Join(dir, config.FileName), config.Overrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	s, err := New(r, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Pre-create override.yml with loose 0644 perms to verify Prepare tightens it to 0600.
+	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	overridePath := filepath.Join(s.Dir, "override.yml")
+	if err := os.WriteFile(overridePath, []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.Prepare(); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	st, err := os.Stat(overridePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := st.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("override.yml mode = %04o, want 0600", perm)
+	}
+	raw, err := os.ReadFile(overridePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ov := string(raw)
+	if !strings.Contains(ov, `OPERATOR_AUTHORIZER_TOKEN: "p@ss$$word$${RAW}"`) {
+		t.Fatalf("expected escaped $ in OPERATOR_AUTHORIZER_TOKEN:\n%s", ov)
+	}
+	if !strings.Contains(ov, `OTEL_EXPORTER_OTLP_HEADERS: "Authorization=Bearer tok$$1$$2"`) {
+		t.Fatalf("expected escaped $ in OTEL_EXPORTER_OTLP_HEADERS:\n%s", ov)
+	}
+}
+
+func TestOverrideOperatorAuthorizerHostGateway(t *testing.T) {
+	mk := func(t *testing.T, authzURL string) string {
+		t.Helper()
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "operator.yml"), "services:\n  identity:\n    url: http://identity:3000\nauthorizer:\n  mode: authzen\n  url: "+authzURL+"\n")
+		f, err := config.Parse([]byte(`project_id: op-hg
+versions: {plat5: v0.21.0, auth: v0.4.2, operator: v0.10.0}
+operator:
+  config: ./operator.yml
+`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := config.Resolve(f, filepath.Join(dir, config.FileName), config.Overrides{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		s, err := New(r, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.override()
+	}
+
+	ovHost := mk(t, "http://host.docker.internal:3592")
+	if !strings.Contains(ovHost, "  operator:\n") || !strings.Contains(ovHost, "    extra_hosts:\n      - \"host.docker.internal:host-gateway\"\n") {
+		t.Fatalf("expected host.docker.internal extra_hosts on operator:\n%s", ovHost)
+	}
+	if strings.Contains(ovHost, "\n  gateway:\n") || strings.Contains(ovHost, "\n  identity:\n") {
+		t.Fatalf("unexpected gateway/identity extra_hosts when only operator authorizer is on host:\n%s", ovHost)
+	}
+
+	ovContainer := mk(t, "http://cerbos:3592")
+	if strings.Contains(ovContainer, "extra_hosts:") {
+		t.Fatalf("did not expect extra_hosts for container-hosted operator authorizer:\n%s", ovContainer)
+	}
+}

@@ -22,7 +22,7 @@ Replace `scaffold.go` / `template/` with the pure `Plan`-based composition engin
 - [ ] `internal/blueprint`: pure `Build(Spec, Plugins) (Plan, error)` — `[[ ]]` template renderer, RFC 7396 fragment merging for `plat5.yml` / `plat5.local.yml` / `operator.yml`, multi-service `type: service` (`0..N` + `--as <name>`), `routegen.Generate` with resolved `permission_separator`, in-memory `plat5yml.Config.Validate()` (including cross-service route overlap detection), `.env.local` (`0600`) + `.env.example` + `.gitignore` emission, reproducible CLI command formatter.
 - [ ] Refactor `internal/cmd/init.go` to struct-bound flags (no package globals) + repeatable `--service` + `--spec <file|->` + `--dry-run`.
 - [ ] Add `plat5 add <ref> [--slot <slot>] [--as <name>] [--dry-run]` sharing `internal/blueprint` against an existing project directory.
-- [ ] Matrix tests verifying `preset × service(s) × authorizer × idp` combinations in memory against `plat5yml.Validate()`.
+- [ ] Matrix tests verifying `service(s) × authorizer × idp × observability` combinations in memory against `plat5yml.Validate()`.
 
 ## Phase 3 — First-party default registry (`../registry`) & Bubble Tea wizard (`cli/`)
 
@@ -30,12 +30,11 @@ Dogfood the registry for all first-party layers and launch the interactive setup
 
 - [ ] Initialize sibling repo `../registry` (`plat5dev/registry`) with `registry.yml` and CI running `plat5 registry validate`.
 - [ ] Publish initial first-party plugins in `../registry`:
-  - `preset/*`: `minimal`, `saas`, `enterprise`, `public`
   - `idp/*`: `plat5-auth`, `auth0`, `clerk`, `okta`, `entra`, `cognito`, `keycloak` (local Docker), `custom-oidc`
   - `observability/*`: `local-lgtm`, `grafana-cloud`, `honeycomb`, `axiom`, `custom-otlp`
-  - `recipe/*`: `quickstart`, `b2b-saas`, `enterprise-sso`
+  - `examples/*`: `tasks-saas`, `topaz-documents`, `enterprise-sso`
 - [ ] Migrate `template-go-fiber-api`, `template-bun-effect-api`, `template-node-fastify-api`, `template-solid-customer-console`, and `template-solid-operator-console` to `plat5.plugin.yml` (`services/service.yml` with `[[.Perm ...]]` + `[[.ServiceName]]`) and register them in `../registry`.
-- [ ] `internal/wizard`: Bubble Tea shell wrapping `huh` groups — Quickstart vs. Custom mode, step rail, Back navigation, live stack summary, async `verify` spinners (JWKS / OTLP checks).
+- [ ] `internal/wizard`: Bubble Tea shell wrapping `huh` groups — New project vs. Example mode, step rail, Back navigation, live stack summary, async `verify` spinners (JWKS / OTLP checks).
 - [ ] Embed a minimal fallback copy of the default `registry.yml` in `cli/` for offline first runs.
 
 ## Phase 4 — Pluggable Authorization (`../registry`)

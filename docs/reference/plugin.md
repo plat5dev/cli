@@ -46,13 +46,14 @@ exclude:
 
 fragments:
   plat5:
-    permissions:
-      "[[.Perm \"billing\" \"read\"]]":
-        description: View billing plan and invoices
-        bindable_at: [organization]
-      "[[.Perm \"billing\" \"write\"]]":
-        description: Manage subscriptions and payment methods
-        bindable_at: [organization]
+    custom_roles:
+      permissions:
+        "[[.Perm \"billing\" \"read\"]]":
+          description: View billing plan and invoices
+          bindable_at: [organization]
+        "[[.Perm \"billing\" \"write\"]]":
+          description: Manage subscriptions and payment methods
+          bindable_at: [organization]
   operator:
     services:
       "[[.ServiceName]]":
@@ -206,8 +207,8 @@ Fragments describe structured edits applied to project root files instead of cop
 | `operator` | `operator.yml` | RFC 7396 merge-patch. Applied only when the operator module is enabled. |
 | `local` | `plat5.local.yml` | RFC 7396 merge-patch. |
 | `services` | `services/<name>.yml` + `plat5.yml` `services:` | List of string paths (e.g. `services/api.yml`) or `{ src, dest }` mappings (e.g. `{ src: services/service.yml, dest: "services/[[.ServiceName]].yml" }`). Copied/rendered into project root `services/` and appended to `plat5.yml`'s `services:` list (deduplicated; duplicate service name is an error). |
-| `compose` | `docker-compose.yml` or `docker-compose.infra.yml` | Appends `<target>/<compose>` to root `docker-compose.yml` (for `service`, `customer-console`, `operator-console`) or `docker-compose.infra.yml` (for `authorizer`, `idp`, `observability`) `include:` list (deduplicated). |
-| `infra_compose` | `docker-compose.infra.yml` | Explicit override to include `<target>/<infra_compose>` in `docker-compose.infra.yml` regardless of plugin `type`. |
+| `compose` | `docker-compose.yml` | Appends `<target>/<compose>` to root `docker-compose.yml` (`app.compose`) `include:` list (deduplicated). Used by `service`, `customer-console`, and `operator-console` plugins. |
+| `infra_compose` | `docker-compose.infra.yml` | Appends `<target>/<infra_compose>` to root `docker-compose.infra.yml` (`infra.compose`) `include:` list (deduplicated). Used by `authorizer`, `idp`, and `observability` plugins. |
 | `env` | `.env.example` + `.env.local` | List of `{ name, value, secret, comment }`. Always written (empty/placeholder) to `.env.example`; non-empty values written to `.env.local`. |
 | `gitignore` | `.gitignore` | Ensures each line exists in `.gitignore` (deduplicated). |
 
@@ -344,11 +345,8 @@ fragments:
       headers:
         Authorization: "Basic ${GRAFANA_CLOUD_OTLP_AUTH}"
   env:
-    - name: GRAFANA_CLOUD_INSTANCE_ID
-      value: "[[.Prompt.instance_id]]"
-      secret: false
-    - name: GRAFANA_CLOUD_TOKEN
-      value: "[[.Prompt.api_token]]"
+    - name: GRAFANA_CLOUD_OTLP_AUTH
+      value: '[[base64 (printf "%s:%s" .Prompt.instance_id .Prompt.api_token)]]'
       secret: true
   gitignore:
     - ".env.local"

@@ -76,17 +76,18 @@ func TestMatrixBuildAndValidate(t *testing.T) {
 			t.Fatalf("Apply: %v", err)
 		}
 
-		// Verify secret hygiene: glc_supersecret MUST be in .env.local (0600) and NEVER in plat5.local.yml or .env.example.
+		// Verify secret hygiene: glc_supersecret / GRAFANA_CLOUD_OTLP_AUTH MUST be in .env.local (0600) and NEVER in plat5.local.yml or .env.example.
+		const wantAuth = "MTIzNDU6Z2xjX3N1cGVyc2VjcmV0" // base64("12345:glc_supersecret")
 		localYML, _ := os.ReadFile(filepath.Join(dir, config.FileName))
-		if strings.Contains(string(localYML), "glc_supersecret") {
+		if strings.Contains(string(localYML), "glc_supersecret") || strings.Contains(string(localYML), wantAuth) {
 			t.Fatal("secret leaked into plat5.local.yml!")
 		}
 		envEx, _ := os.ReadFile(filepath.Join(dir, ".env.example"))
-		if strings.Contains(string(envEx), "glc_supersecret") {
+		if strings.Contains(string(envEx), "glc_supersecret") || strings.Contains(string(envEx), wantAuth) {
 			t.Fatal("secret leaked into .env.example!")
 		}
 		envLoc, err := os.ReadFile(filepath.Join(dir, ".env.local"))
-		if err != nil || !strings.Contains(string(envLoc), "GRAFANA_CLOUD_TOKEN=glc_supersecret") {
+		if err != nil || !strings.Contains(string(envLoc), "GRAFANA_CLOUD_OTLP_AUTH="+wantAuth) {
 			t.Fatalf(".env.local missing secret: %v %q", err, string(envLoc))
 		}
 		if fi, _ := os.Stat(filepath.Join(dir, ".env.local")); fi.Mode().Perm() != 0o600 {
@@ -698,5 +699,250 @@ func TestOperatorAuthorizerFallbackTokenEnvAndCustomOTLPEmptyHeaderValue(t *test
 	localYML := string(findOp(t, plan2, config.FileName).Data)
 	if strings.Contains(localYML, "headers:") || strings.Contains(localYML, "OTEL_AUTH_HEADER_VALUE") {
 		t.Fatalf("custom-otlp with empty header_value should omit otel.headers:\n%s", localYML)
+	}
+}
+
+func TestDay2AddOperatorSlotReusesCustomerContainer(t *testing.T) {
+	baseSpec := Spec{
+		ProjectID: "day2-shared",
+		Versions:  map[string]string{"plat5": "v0.21.0", "auth": "v0.4.2", "operator": "v0.10.0"},
+	}
+
+	// Self-contained test (runs in CI even without sibling ../registry checkout).
+	t.Run("synthetic cerbos day2 operator-authorizer reuses authorizer dir", func(t *testing.T) {
+		plugDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(plugDir, "docker-compose.yml"), []byte("services:\n  cerbos:\n    image: ghcr.io/cerbos/cerbos:0.51.0\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(plugDir, "policies"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(plugDir, "policies", "resource.yaml"), []byte("# default policy\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		mkCerbos := func(slot string) *plugin.Plugin {
+			return &plugin.Plugin{
+				Dir:  plugDir,
+				Slot: slot,
+				Manifest: plugin.Manifest{
+					Schema:       1,
+					Name:         "cerbos",
+					Type:         plugin.TypeAuthorizer,
+					Description:  "Cerbos PDP",
+					Capabilities: plugin.Capabilities{PermissionSeparator: ":", AuthorizerStyle: "abac"},
+					Fragments: plugin.Fragments{
+						Plat5: map[string]any{
+							"custom_roles": nil,
+							"authorizer":   map[string]any{"mode": "authzen", "roles_property": "cerbos.roles"},
+						},
+						Operator: map[string]any{
+							"authorizer": map[string]any{"mode": "authzen", "url": "http://cerbos:3592", "timeout": "2s"},
+						},
+						Local: map[string]any{
+							"authorizer": map[string]any{"url": "http://cerbos:3592", "timeout": "2s"},
+						},
+						InfraCompose: "docker-compose.yml",
+					},
+				},
+				Prompts: map[string]string{},
+			}
+		}
+
+		// Day 1: init with cerbos in customer authorizer slot.
+		dir := t.TempDir()
+		initPlan, err := Build(baseSpec, []*plugin.Plugin{mkCerbos(plugin.SlotAuthorizer)}, nil)
+		if err != nil {
+			t.Fatalf("Day-1 Build: %v", err)
+		}
+		if _, err := initPlan.Apply(dir, false); err != nil {
+			t.Fatalf("Day-1 Apply: %v", err)
+		}
+		// Simulate user customizing a Cerbos policy file.
+		policyPath := filepath.Join(dir, "authorizer", "policies", "resource.yaml")
+		if err := os.WriteFile(policyPath, []byte("# user customized policy\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Day 2: add cerbos to operator-authorizer slot.
+		existing, err := LoadExisting(dir)
+		if err != nil {
+			t.Fatalf("LoadExisting: %v", err)
+		}
+		addPlan, err := Build(baseSpec, []*plugin.Plugin{mkCerbos(plugin.SlotOperatorAuthorizer)}, existing)
+		if err != nil {
+			t.Fatalf("Day-2 Build: %v", err)
+		}
+		for _, op := range addPlan.Ops {
+			if strings.HasPrefix(op.Path, "operator-authorizer/") {
+				t.Fatalf("Day-2 add created colliding operator-authorizer file %q", op.Path)
+			}
+		}
+		if _, err := addPlan.Apply(dir, false); err != nil {
+			t.Fatalf("Day-2 Apply (force=false) failed: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "operator-authorizer")); !os.IsNotExist(err) {
+			t.Fatalf("operator-authorizer directory should not exist")
+		}
+		infraBytes, err := os.ReadFile(filepath.Join(dir, "docker-compose.infra.yml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(infraBytes), "operator-authorizer/") {
+			t.Fatalf("docker-compose.infra.yml should not include operator-authorizer:\n%s", infraBytes)
+		}
+		if strings.Count(string(infraBytes), "authorizer/docker-compose.yml") != 1 {
+			t.Fatalf("docker-compose.infra.yml should include authorizer/docker-compose.yml once:\n%s", infraBytes)
+		}
+		opBytes, err := os.ReadFile(filepath.Join(dir, "operator.yml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(opBytes), "url: http://cerbos:3592") {
+			t.Fatalf("operator.yml missing cerbos url:\n%s", opBytes)
+		}
+		gotPolicy, _ := os.ReadFile(policyPath)
+		if string(gotPolicy) != "# user customized policy\n" {
+			t.Fatalf("user customized policy was overwritten: %q", string(gotPolicy))
+		}
+	})
+
+	// Real sibling registry plugins: cerbos+cerbos, keycloak+keycloak, and topaz+cerbos (different plugins must NOT share).
+	t.Run("sibling registry cerbos, keycloak, and topaz+cerbos", func(t *testing.T) {
+		res := siblingResolver(t)
+
+		// 1. keycloak in idp + Day-2 keycloak in operator-idp reuses idp/.
+		dirKC := t.TempDir()
+		kcInit, err := Build(baseSpec, []*plugin.Plugin{mustLoad(t, res, "keycloak", plugin.SlotIdP, "", nil)}, nil)
+		if err != nil {
+			t.Fatalf("init keycloak: %v", err)
+		}
+		if _, err := kcInit.Apply(dirKC, false); err != nil {
+			t.Fatalf("apply keycloak: %v", err)
+		}
+		epKC, err := LoadExisting(dirKC)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kcOp, err := Build(baseSpec, []*plugin.Plugin{mustLoad(t, res, "keycloak", plugin.SlotOperatorIdP, "", nil)}, epKC)
+		if err != nil {
+			t.Fatalf("day2 operator-idp keycloak: %v", err)
+		}
+		for _, op := range kcOp.Ops {
+			if strings.HasPrefix(op.Path, "operator-idp/") {
+				t.Fatalf("Day-2 keycloak operator-idp created colliding file %q", op.Path)
+			}
+		}
+		if _, err := kcOp.Apply(dirKC, false); err != nil {
+			t.Fatalf("day2 apply keycloak: %v", err)
+		}
+		locKC, _ := os.ReadFile(filepath.Join(dirKC, config.FileName))
+		if !strings.Contains(string(locKC), "operator-console") {
+			t.Fatalf("plat5.local.yml missing operator.idp wiring:\n%s", locKC)
+		}
+
+		// 2. topaz in authorizer + Day-2 cerbos in operator-authorizer must stay separate (operator-authorizer/).
+		dirMixed := t.TempDir()
+		topazInit, err := Build(baseSpec, []*plugin.Plugin{mustLoad(t, res, "topaz", plugin.SlotAuthorizer, "", nil)}, nil)
+		if err != nil {
+			t.Fatalf("init topaz: %v", err)
+		}
+		if _, err := topazInit.Apply(dirMixed, false); err != nil {
+			t.Fatalf("apply topaz: %v", err)
+		}
+		epMixed, err := LoadExisting(dirMixed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cerbosOp, err := Build(baseSpec, []*plugin.Plugin{mustLoad(t, res, "cerbos", plugin.SlotOperatorAuthorizer, "", nil)}, epMixed)
+		if err != nil {
+			t.Fatalf("day2 operator-authorizer cerbos on topaz: %v", err)
+		}
+		if _, err := cerbosOp.Apply(dirMixed, false); err != nil {
+			t.Fatalf("day2 apply cerbos on topaz: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(dirMixed, "operator-authorizer", "docker-compose.yml")); err != nil {
+			t.Fatalf("expected operator-authorizer/docker-compose.yml when customer slot is topaz: %v", err)
+		}
+	})
+}
+
+func TestBuildExampleCLIFloor(t *testing.T) {
+	plat5YML := `kinds:
+  organization:
+    path: /orgs/{organization}
+    list_permission: organization:read
+roles:
+  admin:
+    permissions: ["*"]
+    bindable_at: [organization]
+creator_role: admin
+services:
+  - services/identity.yml
+`
+	identityYML := `identity:
+  url: http://identity:3000
+  scopes:
+    organization:
+      routes:
+        - path: /
+          methods: [GET]
+          permissions: [organization:read]
+`
+	mkExample := func(t *testing.T, localYML string) string {
+		t.Helper()
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "plat5.yml"), []byte(plat5YML), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "services"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "services", "identity.yml"), []byte(identityYML), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if localYML != "" {
+			if err := os.WriteFile(filepath.Join(dir, config.FileName), []byte(localYML), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+
+	spec := Spec{
+		ProjectID: "ex-demo",
+		Versions:  map[string]string{"plat5": "v0.21.0", "auth": "v0.4.2", "operator": "v0.10.0"},
+	}
+
+	cases := []struct {
+		name    string
+		inCLI   string
+		wantCLI string
+	}{
+		{"missing cli stamped to SchemaVersion", "", ">=" + config.SchemaVersion},
+		{"older cli bumped to SchemaVersion", ">=0.18.0", ">=" + config.SchemaVersion},
+		{"current cli preserved", ">=" + config.SchemaVersion, ">=" + config.SchemaVersion},
+		{"newer cli preserved", ">=0.25.0", ">=0.25.0"},
+		{"range with valid floor preserved", ">=" + config.SchemaVersion + " <1.0.0", ">=" + config.SchemaVersion + " <1.0.0"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			localYML := "project_id: orig\nmodules: {operator: false}\n"
+			if tc.inCLI != "" {
+				localYML = "cli: \"" + tc.inCLI + "\"\n" + localYML
+			}
+			exDir := mkExample(t, localYML)
+			plan, err := BuildExample(spec, exDir, "demo-ex")
+			if err != nil {
+				t.Fatalf("BuildExample: %v", err)
+			}
+			gotLocal := findOp(t, plan, config.FileName).Data
+			f, err := config.Parse(gotLocal)
+			if err != nil {
+				t.Fatalf("config.Parse: %v\n%s", err, gotLocal)
+			}
+			if f.CLI != tc.wantCLI {
+				t.Fatalf("cli = %q, want %q\n%s", f.CLI, tc.wantCLI, gotLocal)
+			}
+		})
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -415,9 +416,13 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		// target only when the exact same plugin fills both customer and operator slots
 		// so they share one compose service; otherwise scope by slot to avoid collisions.
 		rawTarget := p.TargetDir()
+		reuseExistingCustomerTarget := false
 		if (p.Slot == plugin.SlotOperatorAuthorizer && selected[plugin.SlotAuthorizer] == p.Manifest.Name) ||
 			(p.Slot == plugin.SlotOperatorIdP && selected[plugin.SlotIdP] == p.Manifest.Name) {
 			rawTarget = p.Manifest.DefaultTarget()
+		} else if isAdd && existingSharesCustomerSlot(existing, p, ctx) {
+			rawTarget = p.Manifest.DefaultTarget()
+			reuseExistingCustomerTarget = true
 		}
 		targetDir := ""
 		if rawTarget != "" {
@@ -430,7 +435,7 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 				return fmt.Errorf("%s: invalid target %q: %w", p.Manifest.Name, rawTarget, err)
 			}
 		}
-		if targetDir != "" {
+		if targetDir != "" && !reuseExistingCustomerTarget {
 			if err := collectPluginFiles(p, targetDir, ctx, extraFiles); err != nil {
 				return fmt.Errorf("%s: %w", p.Manifest.Name, err)
 			}
@@ -1284,6 +1289,143 @@ func resolvePrompts(p *plugin.Plugin, ctx *TemplateContext) (map[string]string, 
 		out[pr.Key] = val
 	}
 	return out, nil
+}
+
+// existingSharesCustomerSlot reports whether an existing project already has
+// the same plugin installed in the corresponding customer-plane slot (authorizer
+// for operator-authorizer, idp for operator-idp), so Day-2 `plat5 add` reuses
+// the customer slot's target directory and compose service instead of creating a
+// colliding operator-authorizer/ or operator-idp/ container.
+func existingSharesCustomerSlot(existing *ExistingProject, p *plugin.Plugin, ctx *TemplateContext) bool {
+	if existing == nil {
+		return false
+	}
+	if p.Slot != plugin.SlotOperatorAuthorizer && p.Slot != plugin.SlotOperatorIdP {
+		return false
+	}
+	rawDef := p.Manifest.DefaultTarget()
+	if rawDef == "" {
+		return false
+	}
+	defTarget, err := renderString(p.Manifest.Name+":default_target", rawDef, ctx)
+	if err != nil {
+		return false
+	}
+	defTarget, err = validateRelPath(defTarget, true)
+	if err != nil {
+		return false
+	}
+
+	compFile := p.Manifest.Fragments.InfraCompose
+	if compFile == "" {
+		compFile = p.Manifest.Fragments.Compose
+	}
+	if compFile == "" {
+		return false
+	}
+	custComposeRel := joinRel(defTarget, compFile)
+
+	pluginSvcs := map[string]bool{}
+	if p.Dir != "" {
+		if raw, err := os.ReadFile(filepath.Join(p.Dir, filepath.FromSlash(compFile))); err == nil {
+			if p.IsRendered(compFile) {
+				if rendered, rerr := renderString(p.Manifest.Name+":"+compFile, string(raw), ctx); rerr == nil {
+					raw = []byte(rendered)
+				}
+			}
+			pluginSvcs = composeServiceNames(raw)
+		}
+	}
+
+	if existing.Dir != "" {
+		custComposePath := filepath.Join(existing.Dir, filepath.FromSlash(custComposeRel))
+		if data, err := os.ReadFile(custComposePath); err == nil {
+			existingSvcs := composeServiceNames(data)
+			if len(pluginSvcs) > 0 && len(existingSvcs) > 0 {
+				for svc := range pluginSvcs {
+					if existingSvcs[svc] {
+						return true
+					}
+				}
+				return false
+			}
+			if existingSvcs[p.Manifest.Name] {
+				return true
+			}
+		}
+	}
+
+	if yamlSequenceContainsPath(existing.InfraComposeYML, "include", custComposeRel) ||
+		yamlSequenceContainsPath(existing.AppComposeYML, "include", custComposeRel) {
+		if host := existingCustomerSlotHost(existing.LocalYML, p.Slot); host != "" {
+			if host == p.Manifest.Name || pluginSvcs[host] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func composeServiceNames(data []byte) map[string]bool {
+	var doc struct {
+		Services map[string]any `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil || len(doc.Services) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(doc.Services))
+	for name := range doc.Services {
+		out[name] = true
+	}
+	return out
+}
+
+func yamlSequenceContainsPath(data []byte, key, want string) bool {
+	if len(data) == 0 {
+		return false
+	}
+	var top map[string]any
+	if err := yaml.Unmarshal(data, &top); err != nil {
+		return false
+	}
+	raw, ok := top[key].([]any)
+	if !ok {
+		return false
+	}
+	want = filepath.ToSlash(filepath.Clean(want))
+	for _, item := range raw {
+		if s, ok := item.(string); ok {
+			if filepath.ToSlash(filepath.Clean(s)) == want {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func existingCustomerSlotHost(localYML []byte, opSlot string) string {
+	if len(localYML) == 0 {
+		return ""
+	}
+	var f config.File
+	if err := yaml.Unmarshal(localYML, &f); err != nil {
+		return ""
+	}
+	var rawURL string
+	switch opSlot {
+	case plugin.SlotOperatorAuthorizer:
+		rawURL = f.Authorizer.URL
+	case plugin.SlotOperatorIdP:
+		rawURL = f.IdP.JWKSURI
+		if rawURL == "" {
+			rawURL = f.IdP.Issuer
+		}
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
 }
 
 func collectPluginFiles(p *plugin.Plugin, targetDir string, ctx *TemplateContext, dst map[string]FileOp) error {

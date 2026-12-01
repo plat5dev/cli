@@ -3,7 +3,10 @@ package plugin
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/plat5dev/cli/internal/config"
 )
 
 func TestParseManifestAndValidation(t *testing.T) {
@@ -63,5 +66,30 @@ func TestLoadSiblingRegistryAndTemplates(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLoadDirEnforcesCLIConstraintUpperBound(t *testing.T) {
+	dir := t.TempDir()
+	manifest := `schema: 1
+name: bounded-plug
+type: ci
+description: Bounded plugin
+cli: ">=0.20.0 <0.21.0"
+`
+	if err := os.WriteFile(filepath.Join(dir, ManifestName), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldVer := config.CLIVersion
+	t.Cleanup(func() { config.CLIVersion = oldVer })
+
+	config.CLIVersion = "0.20.5"
+	if _, err := LoadDir(dir); err != nil {
+		t.Fatalf("0.20.5 should satisfy >=0.20.0 <0.21.0: %v", err)
+	}
+
+	config.CLIVersion = "0.21.0"
+	if _, err := LoadDir(dir); err == nil || !strings.Contains(err.Error(), ">=0.20.0 <0.21.0") {
+		t.Fatalf("0.21.0 must be rejected by >=0.20.0 <0.21.0, got %v", err)
 	}
 }

@@ -79,7 +79,49 @@ func TestUnknownKeyHint(t *testing.T) {
 
 func TestCLIRequirementMalformed(t *testing.T) {
 	withCLI(t, "0.7.0")
-	if _, err := Parse([]byte("cli: \"0.7\"\nproject_id: demo\n")); err == nil || !strings.Contains(err.Error(), `want ">=X.Y.Z"`) {
-		t.Fatalf("got %v", err)
+	for _, bad := range []string{"0.7", ">=0.20.0 bogus", ">=0.20.0 <bad"} {
+		if _, err := Parse([]byte("cli: \"" + bad + "\"\nproject_id: demo\n")); err == nil || !strings.Contains(err.Error(), `want ">=X.Y.Z"`) {
+			t.Fatalf("%q: got %v", bad, err)
+		}
+	}
+}
+
+func TestCLIRequirementUpperBoundAndRanges(t *testing.T) {
+	for _, tc := range []struct {
+		req     string
+		version string
+		wantErr string
+	}{
+		{">=0.20.0 <0.21.0", "0.19.9", "needs plat5 0.20.0 or newer"},
+		{">=0.20.0 <0.21.0", "0.20.0", ""},
+		{">=0.20.0 <0.21.0", "0.20.9", ""},
+		{">=0.20.0 <0.21.0", "0.21.0", "requires plat5 >=0.20.0 <0.21.0"},
+		{">=0.20.0 <0.21.0", "dev", ""},
+		{">=0.20.0 <=0.21.0", "0.21.0", ""},
+		{">=0.20.0 <=0.21.0", "0.21.1", "requires plat5 >=0.20.0 <=0.21.0"},
+		{">0.20.0 <0.21.0", "0.20.0", "needs plat5 newer than 0.20.0"},
+		{">0.20.0 <0.21.0", "0.20.1", ""},
+	} {
+		withCLI(t, tc.version)
+		err := CheckMinVersion(tc.req, "plugin demo")
+		switch {
+		case tc.wantErr == "" && err != nil:
+			t.Errorf("%q @ %s: unexpected err %v", tc.req, tc.version, err)
+		case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+			t.Errorf("%q @ %s: got %v, want %q", tc.req, tc.version, err, tc.wantErr)
+		}
+	}
+
+	if !MatchesCLIConstraint("0.20.5", ">=0.20.0 <0.21.0") {
+		t.Fatal("0.20.5 should match >=0.20.0 <0.21.0")
+	}
+	if MatchesCLIConstraint("0.21.0", ">=0.20.0 <0.21.0") {
+		t.Fatal("0.21.0 must not match >=0.20.0 <0.21.0")
+	}
+	if !MinVersionAtLeast(">=0.20.0", "0.20.0") || !MinVersionAtLeast(">=0.21.0 <1.0.0", "0.20.0") {
+		t.Fatal("expected MinVersionAtLeast true")
+	}
+	if MinVersionAtLeast(">=0.19.0", "0.20.0") || MinVersionAtLeast("<1.0.0", "0.20.0") || MinVersionAtLeast("", "0.20.0") {
+		t.Fatal("expected MinVersionAtLeast false")
 	}
 }

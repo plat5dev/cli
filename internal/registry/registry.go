@@ -983,6 +983,7 @@ func (r *Resolver) fetchCachedArchive(display, archiveURL, wantSHA256 string) ([
 	wantSHA256 = strings.TrimSpace(wantSHA256)
 	archiveDir, _ := ArchiveCacheDir()
 	var cachePath, etagPath string
+	cacheUsableForETag := false
 	if archiveDir != "" {
 		urlSum := sha256.Sum256([]byte(archiveURL))
 		key := hex.EncodeToString(urlSum[:])
@@ -993,9 +994,14 @@ func (r *Resolver) fetchCachedArchive(display, archiveURL, wantSHA256 string) ([
 				if data, rerr := os.ReadFile(cachePath); rerr == nil && sha256Matches(data, wantSHA256) {
 					return data, nil
 				}
-			} else if time.Since(st.ModTime()) < 15*time.Minute {
-				if data, rerr := os.ReadFile(cachePath); rerr == nil {
-					return data, nil
+				// Cached tarball is corrupted or mismatched: do not send If-None-Match
+				// so a 304 Not Modified cannot trap us on the bad cached file.
+			} else {
+				cacheUsableForETag = true
+				if time.Since(st.ModTime()) < 15*time.Minute {
+					if data, rerr := os.ReadFile(cachePath); rerr == nil {
+						return data, nil
+					}
 				}
 			}
 		}
@@ -1005,11 +1011,9 @@ func (r *Resolver) fetchCachedArchive(display, archiveURL, wantSHA256 string) ([
 	if err != nil {
 		return nil, err
 	}
-	if etagPath != "" && cachePath != "" {
-		if _, err := os.Stat(cachePath); err == nil {
-			if etag, err := os.ReadFile(etagPath); err == nil && len(bytes.TrimSpace(etag)) > 0 {
-				req.Header.Set("If-None-Match", strings.TrimSpace(string(etag)))
-			}
+	if cacheUsableForETag && etagPath != "" && cachePath != "" {
+		if etag, err := os.ReadFile(etagPath); err == nil && len(bytes.TrimSpace(etag)) > 0 {
+			req.Header.Set("If-None-Match", strings.TrimSpace(string(etag)))
 		}
 	}
 
@@ -1056,8 +1060,10 @@ func (r *Resolver) fetchCachedArchive(display, archiveURL, wantSHA256 string) ([
 	}
 	if cachePath != "" {
 		if err := writeFileAtomic(cachePath, body, 0o644); err == nil {
-			if etag := resp.Header.Get("ETag"); etag != "" {
+			if etag := strings.TrimSpace(resp.Header.Get("ETag")); etag != "" {
 				_ = writeFileAtomic(etagPath, []byte(etag), 0o644)
+			} else {
+				_ = os.Remove(etagPath)
 			}
 		}
 	}
@@ -1228,41 +1234,9 @@ func cmpSemver(a, b [3]int) int {
 }
 
 // matchesCLIConstraint checks space-separated constraints like ">=0.18.0" or ">=0.18.0 <1.0.0".
-// Dev builds (non-semver) match all constraints.
+// Dev builds (non-semver) match all valid constraints.
 func matchesCLIConstraint(cliVer, constraint string) bool {
-	constraint = strings.TrimSpace(constraint)
-	if constraint == "" {
-		return true
-	}
-	have, ok := parseSemver(cliVer)
-	if !ok {
-		return true
-	}
-	for _, tok := range strings.Fields(constraint) {
-		switch {
-		case strings.HasPrefix(tok, ">="):
-			min, ok := parseSemver(tok[2:])
-			if ok && cmpSemver(have, min) < 0 {
-				return false
-			}
-		case strings.HasPrefix(tok, "<="):
-			max, ok := parseSemver(tok[2:])
-			if ok && cmpSemver(have, max) > 0 {
-				return false
-			}
-		case strings.HasPrefix(tok, "<"):
-			max, ok := parseSemver(tok[1:])
-			if ok && cmpSemver(have, max) >= 0 {
-				return false
-			}
-		case strings.HasPrefix(tok, ">"):
-			min, ok := parseSemver(tok[1:])
-			if ok && cmpSemver(have, min) <= 0 {
-				return false
-			}
-		}
-	}
-	return true
+	return config.MatchesCLIConstraint(cliVer, constraint)
 }
 
 func selectCompatibleVersion(versions []Version, cliVer string) *Version {

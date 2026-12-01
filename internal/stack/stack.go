@@ -112,7 +112,11 @@ func (s *Stack) Prepare() error {
 			return err
 		}
 	}
-	return os.WriteFile(filepath.Join(s.Dir, "override.yml"), []byte(s.override()), 0o644)
+	overridePath := filepath.Join(s.Dir, "override.yml")
+	if err := os.WriteFile(overridePath, []byte(s.override()), 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(overridePath, 0o600)
 }
 
 // Runner is docker compose for the stack.
@@ -556,6 +560,7 @@ func (s *Stack) override() string {
 		get("auth").env["AUTH_THEME_FILE"] = themeContainerPath
 		mount("auth", theme, themeContainerPath)
 	}
+	var opAuthzURL string
 	if s.Has(config.ModuleOperator) {
 		if s.HasLocalOperatorAuth() {
 			get("operator-auth").env["AUTH_THEME_FILE"] = themeContainerPath
@@ -566,7 +571,9 @@ func (s *Stack) override() string {
 			// The gateway reads its config at boot: a changed file recreates it.
 			if data, err := os.ReadFile(c.OperatorConfig); err == nil {
 				get("operator").labels["dev.plat5.operator-config-sha256"] = fmt.Sprintf("%x", sha256.Sum256(data))
-				if tokenEnv := operatorAuthorizerTokenEnv(data); tokenEnv != "" {
+				var tokenEnv string
+				opAuthzURL, tokenEnv = operatorAuthorizerConfig(data)
+				if tokenEnv != "" {
 					if val, ok := os.LookupEnv(tokenEnv); ok && val != "" {
 						get("operator").env[tokenEnv] = val
 					} else if val, ok := c.Env[tokenEnv]; ok && val != "" {
@@ -622,6 +629,10 @@ func (s *Stack) override() string {
 		get("gateway").extraHosts = true
 		get("identity").extraHosts = true
 	}
+	// An external operator authorizer on the host: operator needs host.docker.internal.
+	if config.NeedsHostGateway(opAuthzURL) {
+		get("operator").extraHosts = true
+	}
 	for _, sb := range s.sourceBuilds() {
 		sb := sb
 		get(sb.service).build = &sb
@@ -647,7 +658,7 @@ func (s *Stack) override() string {
 			b.WriteString("    environment:\n")
 			for _, kv := range sortedEnv(o.env) {
 				k, v, _ := strings.Cut(kv, "=")
-				fmt.Fprintf(&b, "      %s: %q\n", k, v)
+				fmt.Fprintf(&b, "      %s: %q\n", k, escapeComposeDollar(v))
 			}
 		}
 		if len(o.labels) > 0 {
@@ -688,17 +699,24 @@ func (s *Stack) override() string {
 	return b.String()
 }
 
-// operatorAuthorizerTokenEnv returns operator.yml's authorizer.token_env when set.
-func operatorAuthorizerTokenEnv(data []byte) string {
+// escapeComposeDollar escapes literal "$" as "$$" so Docker Compose does not
+// interpolate environment variable values written into override.yml.
+func escapeComposeDollar(v string) string {
+	return strings.ReplaceAll(v, "$", "$$")
+}
+
+// operatorAuthorizerConfig returns operator.yml's authorizer.url and authorizer.token_env when set.
+func operatorAuthorizerConfig(data []byte) (url, tokenEnv string) {
 	var doc struct {
 		Authorizer struct {
+			URL      string `yaml:"url"`
 			TokenEnv string `yaml:"token_env"`
 		} `yaml:"authorizer"`
 	}
 	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return ""
+		return "", ""
 	}
-	return strings.TrimSpace(doc.Authorizer.TokenEnv)
+	return strings.TrimSpace(doc.Authorizer.URL), strings.TrimSpace(doc.Authorizer.TokenEnv)
 }
 
 // services is every Plat5-built service the stack runs.
