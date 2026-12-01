@@ -12,7 +12,6 @@ For command usage and local stack quickstart, see [`../README.md`](../README.md)
 | Authoring a plugin (service/DDD slice, IdP, AuthZEN PDP, console, observability, CI) | [plugin manifest](reference/plugin.md) |
 | Publishing or adding a first-party or 3rd-party registry | [registry](reference/registry.md) |
 | Configuring local auth, operator SSO, observability, or `.env.local` | [local config](reference/local-config.md) |
-| Implementing the phased rollout | [roadmap](roadmap.md) |
 
 ## Concepts
 
@@ -27,9 +26,3 @@ For command usage and local stack quickstart, see [`../README.md`](../README.md)
 | [plugin](reference/plugin.md) | `plat5.plugin.yml`: plugin types, compatibility rules, prompts, verify probes, `[[ ]]` rendering, fragments |
 | [registry](reference/registry.md) | `registry.yml`: version matching, reference syntax, caching, private repos, `plat5 registry` commands |
 | [local-config](reference/local-config.md) | `plat5.local.yml` extensions (`idp.client_id`, `operator.idp`, `observability`, `otel.headers`), `.env.local`, auto-networking |
-
-## Implementation
-
-| Doc | Contents |
-|-----|----------|
-| [roadmap](roadmap.md) | Phased delivery plan across `cli/` and `../registry` |
