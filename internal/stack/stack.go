@@ -41,6 +41,9 @@ type Stack struct {
 	// with plat5 start -x app, each maps to host-gateway, so a service file's
 	// url (http://api:3000) works whether the app runs in Docker or not.
 	OnHost []string
+	// NoBuild skips building source: images by emitting pull_policy: never
+	// instead of pull_policy: build in override.yml.
+	NoBuild bool
 }
 
 // New is the stack for cfg, without the excluded modules.
@@ -563,6 +566,13 @@ func (s *Stack) override() string {
 			// The gateway reads its config at boot: a changed file recreates it.
 			if data, err := os.ReadFile(c.OperatorConfig); err == nil {
 				get("operator").labels["dev.plat5.operator-config-sha256"] = fmt.Sprintf("%x", sha256.Sum256(data))
+				if tokenEnv := operatorAuthorizerTokenEnv(data); tokenEnv != "" {
+					if val, ok := os.LookupEnv(tokenEnv); ok && val != "" {
+						get("operator").env[tokenEnv] = val
+					} else if val, ok := c.Env[tokenEnv]; ok && val != "" {
+						get("operator").env[tokenEnv] = val
+					}
+				}
 			}
 		}
 	}
@@ -668,10 +678,27 @@ func (s *Stack) override() string {
 			if sb.schema != "" {
 				fmt.Fprintf(&b, "      additional_contexts:\n        schema: %q\n", sb.schema)
 			}
-			b.WriteString("    pull_policy: build\n")
+			if s.NoBuild {
+				b.WriteString("    pull_policy: never\n")
+			} else {
+				b.WriteString("    pull_policy: build\n")
+			}
 		}
 	}
 	return b.String()
+}
+
+// operatorAuthorizerTokenEnv returns operator.yml's authorizer.token_env when set.
+func operatorAuthorizerTokenEnv(data []byte) string {
+	var doc struct {
+		Authorizer struct {
+			TokenEnv string `yaml:"token_env"`
+		} `yaml:"authorizer"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(doc.Authorizer.TokenEnv)
 }
 
 // services is every Plat5-built service the stack runs.

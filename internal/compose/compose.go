@@ -96,7 +96,8 @@ func overlayEnv(base, overlay []string) []string {
 
 // UpOptions are docker compose up flags.
 type UpOptions struct {
-	Build bool
+	Build   bool
+	NoBuild bool
 	// Wait returns once every service is running and healthy, and one-shot
 	// services have exited 0. Zero: don't wait.
 	Wait time.Duration
@@ -106,11 +107,12 @@ type UpOptions struct {
 	Services []string
 }
 
-// Up runs docker compose up -d.
-func (r Runner) Up(o UpOptions) error {
+func (r Runner) upArgs(o UpOptions) []string {
 	args := []string{"up", "-d"}
 	if o.Build {
 		args = append(args, "--build")
+	} else if o.NoBuild {
+		args = append(args, "--no-build")
 	}
 	if o.Wait > 0 {
 		args = append(args, "--wait", "--wait-timeout", strconv.Itoa(int(o.Wait.Seconds())))
@@ -118,7 +120,12 @@ func (r Runner) Up(o UpOptions) error {
 	if o.RemoveOrphans {
 		args = append(args, "--remove-orphans")
 	}
-	return run(r.cmd(append(args, o.Services...)...))
+	return append(args, o.Services...)
+}
+
+// Up runs docker compose up -d.
+func (r Runner) Up(o UpOptions) error {
+	return run(r.cmd(r.upArgs(o)...))
 }
 
 // Remove stops and removes services' containers. Their volumes are kept.

@@ -557,7 +557,7 @@ func resolveWithEnv(f *File, path string, o Overrides, preloadedEnv map[string]s
 			OperatorEmailClaim: firstNonEmpty(strings.TrimSpace(f.Operator.IdP.OperatorEmailClaim), DefaultOperatorEmailClaim),
 		}
 	} else if r.Modules[ModuleOperator] && !r.OperatorLocalAuth {
-		return Resolved{}, fmt.Errorf("operator.auth is off: set operator.idp.issuer, operator.idp.jwks_uri, and operator.idp.audiences to your IdP")
+		return Resolved{}, fmt.Errorf("operator.auth is off: set operator.idp.issuer and operator.idp.audiences to your IdP")
 	}
 
 	r.InfraCompose = resolveAgainst(dir, strings.TrimSpace(f.Infra.Compose))

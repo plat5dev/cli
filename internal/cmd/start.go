@@ -108,6 +108,7 @@ func runStart(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	stk.NoBuild = startNoBuild
 	if err := stk.CheckOperator(); err != nil {
 		return err
 	}
@@ -195,7 +196,7 @@ func runStart(cmd *cobra.Command, args []string) error {
 	// Identity and the gateway are ready only once they have a config, so the
 	// stack starts, project-owned infra joins the Plat5 network, the config is
 	// applied, and then start waits for health.
-	if err := runner.Up(compose.UpOptions{Build: shouldBuild, RemoveOrphans: true}); err != nil {
+	if err := runner.Up(compose.UpOptions{Build: shouldBuild, NoBuild: startNoBuild, RemoveOrphans: true}); err != nil {
 		return out.failed(err, "plat5 logs")
 	}
 	st := state.State{ProjectID: cfg.ProjectID, Owner: prev.Owner, Modules: stk.Modules, StartedAt: time.Now().UTC()}
@@ -231,7 +232,7 @@ func runStart(cmd *cobra.Command, args []string) error {
 	}
 
 	fmt.Println("  Waiting for every container to be healthy…")
-	if err := runner.Up(compose.UpOptions{Wait: startWait}); err != nil {
+	if err := runner.Up(compose.UpOptions{NoBuild: startNoBuild, Wait: startWait}); err != nil {
 		return out.failed(err, "plat5 logs")
 	}
 

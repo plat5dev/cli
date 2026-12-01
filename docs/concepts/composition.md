@@ -30,9 +30,9 @@ To avoid growing hardcoded modules in the CLI for every third-party tool, local 
 
 `plat5 start` discovers which project services must join the `plat5` network by reading hostnames referenced in:
 
-- `plat5.yml` (`services.*.url` and `authorizer.url`)
+- `plat5.yml` (`services.*.url`)
 - `operator.yml` (`authorizer.url` and `services.*.url`)
-- `plat5.local.yml` (`idp.jwks_uri`, `operator.idp.jwks_uri`, and `otel.endpoint`)
+- `plat5.local.yml` (`authorizer.url`, `idp.jwks_uri`, `operator.idp.jwks_uri`, and `otel.endpoint`)
 
 Any project-owned container referenced by one of those URLs is automatically reachable from Plat5's gateways without modifying the CLI. Inside the `plat5` network, services are addressed by container name (`http://billing:3000`, `http://api:3000`), so multiple slices can listen on the same internal port without colliding.
 

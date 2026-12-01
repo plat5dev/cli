@@ -16,7 +16,6 @@ cli: ">=0.20.0"
 service_name: billing
 
 requires:
-  kinds: [organization]
   authorizer_style: any
   operator: false
 
@@ -28,7 +27,6 @@ capabilities:
 prompts:
   - key: stripe_secret_key
     type: secret
-    env: STRIPE_SECRET_KEY
     title: Stripe Secret Key (test mode)
     help: Find at https://dashboard.stripe.com/test/apikeys
     required: false
@@ -76,9 +74,6 @@ fragments:
   gitignore:
     - ".env.local"
 
-app:
-  compose: docker-compose.yml
-
 next:
   - "Forward webhooks locally: stripe listen --forward-to http://localhost:5400/webhooks/stripe"
 ```
@@ -96,13 +91,13 @@ next:
 | `requires` | no | Compatibility prerequisites evaluated before prompting. |
 | `conflicts` | no | Explicit incompatibilities beyond single-slot conflicts. |
 | `capabilities` | no | Traits exposed to downstream layers during assembly. |
-| `prompts` | no | Ordered list of interactive inputs collected from flags, `--spec`, or the wizard. |
+| `prompts` | no | Ordered list of interactive inputs collected from `--set` flags or the wizard. |
 | `verify` | no | Optional read-only HTTP preflight check run after prompts complete. |
 | `target` | no | Destination subdirectory in the project for copied files (supports `[[ ]]` templates). Defaults by `type` (see table below). `.` copies to project root. |
 | `render` | no | Relative paths inside the plugin processed as Go `text/template` with `[[ ]]` delimiters. |
 | `exclude` | no | Relative paths or globs excluded when copying files into `target`. |
 | `fragments` | no | Structured patches merged into project root files. |
-| `app` | no | `compose` (relative to `target`) and `web` (browser origin, required for console types). |
+| `app` | no | `web` (browser origin, required for `customer-console` and `operator-console` types). |
 | `next` | no | Human-readable follow-up hints printed in command output. |
 
 ## Plugin types and defaults
@@ -114,7 +109,7 @@ next:
 | `service` | `service` | **0..N** | `[[.ServiceName]]` | Application API or plug-and-play DDD slice (`services/<name>.yml` + Compose service) |
 | `customer-console` | `customer-console` | 0..1 | `customer-console` | Requires `fragments.compose` and `app.web`; receives finalized `Kinds` and `ManagesRoles` |
 | `operator-console` | `operator-console` | 0..1 | `operator-console` | Requires `fragments.compose` and `app.web`; receives finalized `Kinds` and `ManagesRoles` |
-| `observability` | `observability` | 0..1 | `observability` | Configures `modules.observability`, `observability.mode`, or `otel:` |
+| `observability` | `observability` | 0..1 | `observability` | Configures `observability.mode` and `otel:` |
 | `ci` | `ci` | 0..N | `.` | Additive CI workflows (e.g. `.github/workflows/*.yml`) |
 | `deploy` | `deploy` | 0..N | `.` | Additive deployment assets (`plat5.prod.yml`, `deploy/k8s/`, `deploy/argo/`) |
 
@@ -142,7 +137,7 @@ List of `{ id: "<name>" }` or `{ type: "<type>", authorizer_style: "<style>" }` 
 
 ## `prompts`
 
-Prompts are declarative so the CLI can render them in the wizard, accept them via `--set <plugin>.<key>=<val>` or `--spec`, and enforce secret hygiene automatically.
+Prompts are declarative so the CLI can render them in the wizard, accept them via `--set <plugin>.<key>=<val>` (or `--set <slot>.<key>=<val>`), and enforce secret hygiene automatically.
 
 | Field | Required | Rule |
 |-------|----------|------|
@@ -155,7 +150,6 @@ Prompts are declarative so the CLI can render them in the wizard, accept them vi
 | `options` | for `select` | List of `{ label, value }` pairs. |
 | `validate` | no | Built-in validator: `nonempty`, `url`, `http_url`, `hostname`, `origin`, `slug`, or `email`. |
 | `required` | no | Default `true` unless `default` is set or `type: confirm`. |
-| `env` | required for `secret` | Target environment variable name in `.env.local` (e.g. `STRIPE_SECRET_KEY`). |
 | `when` | no | Simple condition (`"<key> == <value>"` or `"<key> != <value>"`) to show/hide follow-up prompts dynamically. |
 
 > [!IMPORTANT]
@@ -195,8 +189,12 @@ Using `[[ ]]` instead of `{{ }}` avoids delimiter collisions with GitHub Actions
 | `.Services` | `[]string` | Service names present in the assembled project |
 | `.HasOperator` | `bool` | Whether the operator module is enabled |
 | `.HasCustomerConsole` | `bool` | Whether a customer console is included |
-| `.Kinds` | `[]string` | Plat5 hierarchy kind names present in `plat5.yml` |
-| `lower`, `upper`, `trimSuffix`, `trimPrefix`, `join` | funcs | Standard string helpers |
+| `.Kinds` | `[]KindInfo` | Topologically sorted (root-first) hierarchy kinds from `plat5.yml` (`Name`, `Parent`, `Child`, `ChildCollection`, `Collection`, `Path`, `Label`, `Plural`, `IsRoot`) |
+| `.KindNames` | `[]string` | Plat5 hierarchy kind names in root-first order |
+| `.RootKind` | `KindInfo` | First root kind in `plat5.yml` |
+| `.HasAuthorizer` | `bool` | Whether an external AuthZEN `authorizer:` is configured in `plat5.yml` |
+| `.ManagesRoles` | `bool` | Whether Plat5 manages `roles:` (true for built-in RBAC and `authorizer` + `roles` like Cerbos; false for standalone `authorizer` without `roles` like Topaz) |
+| `lower`, `upper`, `trimSuffix`, `trimPrefix`, `join`, `perm`, `base64` | funcs | Standard string and encoding helpers |
 
 ## `fragments`
 
@@ -294,7 +292,7 @@ name: go-fiber-service
 type: service
 service_name: service
 description: Bare Go + Fiber domain service mounted at /<name> (use --as <name>)
-cli: ">=0.18.0"
+cli: ">=0.20.0"
 
 target: "[[.ServiceName]]"
 render:
@@ -334,14 +332,11 @@ prompts:
     validate: nonempty
   - key: api_token
     type: secret
-    env: GRAFANA_CLOUD_TOKEN
     title: Grafana Cloud API Token (metrics/logs/traces write)
     help: Create in Grafana Cloud Portal → OpenTelemetry → Configure
 
 fragments:
   local:
-    modules:
-      observability: true
     observability:
       mode: alloy-only
     otel:

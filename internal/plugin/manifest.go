@@ -55,6 +55,16 @@ var validTypes = map[string]bool{
 	TypeDeploy:          true,
 }
 
+// IsValidType reports whether typ is a known plugin manifest type.
+func IsValidType(typ string) bool { return validTypes[typ] }
+
+// IsValidRegistryType reports whether typ is a known registry.yml entry type
+// (any plugin manifest type or "example").
+func IsValidRegistryType(typ string) bool { return validTypes[typ] || typ == TypeExample }
+
+// IsValidEnvName reports whether name is a valid environment variable identifier.
+func IsValidEnvName(name string) bool { return envVarRE.MatchString(name) }
+
 var nameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
 var promptKeyRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 var envVarRE = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,127}$`)
@@ -302,7 +312,7 @@ func (m Manifest) Validate() error {
 		}
 	}
 	for _, e := range m.Fragments.Env {
-		if !envVarRE.MatchString(e.Name) {
+		if !strings.Contains(e.Name, "[[") && !envVarRE.MatchString(e.Name) {
 			return fmt.Errorf("fragments.env: invalid env name %q", e.Name)
 		}
 	}

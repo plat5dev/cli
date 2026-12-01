@@ -136,7 +136,7 @@ registries:
   - name: acme
     source: acme-corp/plat5-registry
   - name: local-dev
-    source: /Users/kyle/kyl/plat5dev/registry
+    source: /path/to/local/registry
 ```
 
 - **Default registry:** When `registries.yml` does not exist or omits `official`, `plat5dev/registry` is implicitly active as the default.

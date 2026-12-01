@@ -88,9 +88,28 @@ func buildKindInfos(plat5Bytes []byte) ([]KindInfo, []string, KindInfo) {
 			}
 		}
 	}
-	infos := make([]KindInfo, 0, len(rk))
-	names := make([]string, 0, len(rk))
-	for _, k := range rk {
+	depth := func(k routegen.Kind) int {
+		d := 0
+		seen := map[string]bool{k.Name: true}
+		cur := k.Parent
+		for cur != "" && !seen[cur] {
+			seen[cur] = true
+			parent, ok := byName[cur]
+			if !ok {
+				break
+			}
+			d++
+			cur = parent.Parent
+		}
+		return d
+	}
+	ordered := append([]routegen.Kind(nil), rk...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		return depth(ordered[i]) < depth(ordered[j])
+	})
+	infos := make([]KindInfo, 0, len(ordered))
+	names := make([]string, 0, len(ordered))
+	for _, k := range ordered {
 		col := strings.TrimPrefix(k.Collection(), "/")
 		label := humanizeKind(k.Name)
 		childName := ""

@@ -28,7 +28,7 @@ compose_overrides:                # optional extra compose files merged onto the
   - ./docker-compose.override.yml
 
 authorizer:                       # external AuthZEN PDP runtime wiring (when plat5.yml sets authorizer.mode: authzen)
-  url: http://topaz:8383          # AUTHORIZER_URL on gateway and identity
+  url: http://topaz:9393          # AUTHORIZER_URL on gateway and identity
   token: ${PLAT5_AUTHORIZER_TOKEN} # AUTHORIZER_TOKEN
   timeout: 2s                     # AUTHORIZER_TIMEOUT
   cache_ttl: 5s                   # AUTHORIZER_CACHE_TTL (gateway)
@@ -82,7 +82,7 @@ otel:
 
 #### `operator.idp`
 - Optional block. When any field is set:
-  - `issuer`, `jwks_uri`, and `audiences` (non-empty, no `"*"` wildcard—matching the [operator IdP contract](https://github.com/plat5dev/operator/blob/master/docs/reference/idp.md)) are required.
+  - `issuer` and `audiences` (non-empty, no `"*"` wildcard—matching the [operator IdP contract](https://github.com/plat5dev/operator/blob/master/docs/reference/idp.md)) are required; `jwks_uri` is optional (when omitted, the operator gateway discovers it via OIDC discovery from `issuer`).
   - Local `operator-auth` container is **not started** (and `versions.auth` is no longer required if `modules.auth` is also `false`).
   - The operator gateway receives `AUTH_ISSUER`, `AUTH_JWKS_URI`, `AUTH_ALLOWED_AUDIENCES`, `AUTH_OPERATOR_ID_CLAIM` (default `sub`), and `AUTH_OPERATOR_EMAIL_CLAIM` (default `email`).
   - `stack.AppEnv()` forwards `PLAT5_OPERATOR_AUTH_URL` = `operator.idp.issuer` and `PLAT5_OPERATOR_CLIENT_ID` = `operator.idp.client_id`.

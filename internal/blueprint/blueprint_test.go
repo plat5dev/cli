@@ -386,3 +386,317 @@ func findOp(t *testing.T, plan *Plan, path string) FileOp {
 	t.Fatalf("plan missing FileOp %q", path)
 	return FileOp{}
 }
+
+func TestOperatorAuthorizerOmitsCustomerRoutesAndDualSlotCustomAuthzen(t *testing.T) {
+	res := siblingResolver(t)
+	baseSpec := Spec{
+		ProjectID: "op-authz",
+		Versions:  map[string]string{"plat5": "v0.20.0", "auth": "v0.4.2", "operator": "v0.10.0"},
+	}
+
+	// 1. --operator-authorizer topaz must NOT clobber customer-plane routes.permission_separator.
+	opTopaz := mustLoad(t, res, "topaz", plugin.SlotOperatorAuthorizer, "", nil)
+	plan, err := Build(baseSpec, []*plugin.Plugin{opTopaz}, nil)
+	if err != nil {
+		t.Fatalf("operator-authorizer topaz: %v", err)
+	}
+	localYML := string(findOp(t, plan, config.FileName).Data)
+	if strings.Contains(localYML, "permission_separator") || strings.Contains(localYML, "routes:") {
+		t.Fatalf("operator-authorizer topaz leaked routes into plat5.local.yml:\n%s", localYML)
+	}
+	if strings.Contains(localYML, "authorizer:") {
+		t.Fatalf("operator-authorizer topaz leaked customer authorizer into plat5.local.yml:\n%s", localYML)
+	}
+	opYML := string(findOp(t, plan, "operator.yml").Data)
+	if !strings.Contains(opYML, "http://topaz:9393") {
+		t.Fatalf("operator.yml missing topaz url:\n%s", opYML)
+	}
+
+	// 2. Dual-slot custom-authzen uses separate env vars (PLAT5_AUTHORIZER_TOKEN vs OPERATOR_AUTHORIZER_TOKEN).
+	custAuthz := mustLoad(t, res, "custom-authzen", plugin.SlotAuthorizer, "", map[string]string{
+		"url":       "https://customer-pdp.example.com",
+		"separator": ":",
+		"token":     "cust-secret-token-1111",
+	})
+	opAuthz := mustLoad(t, res, "custom-authzen", plugin.SlotOperatorAuthorizer, "", map[string]string{
+		"url":       "https://operator-pdp.example.com",
+		"separator": "_",
+		"token":     "oper-secret-token-2222",
+	})
+	plan2, err := Build(baseSpec, []*plugin.Plugin{custAuthz, opAuthz}, nil)
+	if err != nil {
+		t.Fatalf("dual custom-authzen: %v", err)
+	}
+	envLocal := string(findOp(t, plan2, config.DefaultEnvFile).Data)
+	if !strings.Contains(envLocal, "PLAT5_AUTHORIZER_TOKEN=cust-secret-token-1111") {
+		t.Fatalf("missing PLAT5_AUTHORIZER_TOKEN in .env.local:\n%s", envLocal)
+	}
+	if !strings.Contains(envLocal, "OPERATOR_AUTHORIZER_TOKEN=oper-secret-token-2222") {
+		t.Fatalf("missing OPERATOR_AUTHORIZER_TOKEN in .env.local:\n%s", envLocal)
+	}
+	localYML2 := string(findOp(t, plan2, config.FileName).Data)
+	if !strings.Contains(localYML2, "token: ${PLAT5_AUTHORIZER_TOKEN}") {
+		t.Fatalf("plat5.local.yml missing customer token ref:\n%s", localYML2)
+	}
+	if strings.Contains(localYML2, "permission_separator: \"_\"") || strings.Contains(localYML2, "permission_separator: _") {
+		t.Fatalf("operator-authorizer separator clobbered customer routes:\n%s", localYML2)
+	}
+	opYML2 := string(findOp(t, plan2, "operator.yml").Data)
+	if !strings.Contains(opYML2, "token_env: OPERATOR_AUTHORIZER_TOKEN") {
+		t.Fatalf("operator.yml missing OPERATOR_AUTHORIZER_TOKEN:\n%s", opYML2)
+	}
+}
+
+func TestDay2AuthorizerSwitchCerbosAndTopaz(t *testing.T) {
+	res := siblingResolver(t)
+	baseSpec := Spec{
+		ProjectID: "switch-authz",
+		Versions:  map[string]string{"plat5": "v0.20.0", "auth": "v0.4.2", "operator": "v0.10.0"},
+	}
+
+	// 1. Start with Cerbos, then switch to Topaz via Day-2 add.
+	dirCerbos := t.TempDir()
+	cerbosInit, err := Build(baseSpec, []*plugin.Plugin{
+		mustLoad(t, res, "cerbos", plugin.SlotAuthorizer, "", nil),
+	}, nil)
+	if err != nil {
+		t.Fatalf("init cerbos: %v", err)
+	}
+	if _, err := cerbosInit.Apply(dirCerbos, false); err != nil {
+		t.Fatalf("apply cerbos: %v", err)
+	}
+	epCerbos, err := LoadExisting(dirCerbos)
+	if err != nil {
+		t.Fatalf("LoadExisting cerbos: %v", err)
+	}
+	toTopaz, err := Build(baseSpec, []*plugin.Plugin{
+		mustLoad(t, res, "topaz", plugin.SlotAuthorizer, "", nil),
+	}, epCerbos)
+	if err != nil {
+		t.Fatalf("switch cerbos -> topaz failed: %v", err)
+	}
+	p5Topaz := string(findOp(t, toTopaz, "plat5.yml").Data)
+	if strings.Contains(p5Topaz, "roles_property") || strings.Contains(p5Topaz, "creator_role") || strings.Contains(p5Topaz, "bind_creator") {
+		t.Fatalf("cerbos -> topaz left stale role fields in plat5.yml:\n%s", p5Topaz)
+	}
+	if !strings.Contains(string(findOp(t, toTopaz, config.FileName).Data), `permission_separator: "_"`) &&
+		!strings.Contains(string(findOp(t, toTopaz, config.FileName).Data), `permission_separator: _`) {
+		t.Fatalf("cerbos -> topaz missing underscore separator in plat5.local.yml:\n%s", string(findOp(t, toTopaz, config.FileName).Data))
+	}
+
+	// 2. Start with Topaz, then switch to Cerbos via Day-2 add (must seed roles & clear "_" separator).
+	dirTopaz := t.TempDir()
+	topazInit, err := Build(baseSpec, []*plugin.Plugin{
+		mustLoad(t, res, "topaz", plugin.SlotAuthorizer, "", nil),
+	}, nil)
+	if err != nil {
+		t.Fatalf("init topaz: %v", err)
+	}
+	if _, err := topazInit.Apply(dirTopaz, false); err != nil {
+		t.Fatalf("apply topaz: %v", err)
+	}
+	epTopaz, err := LoadExisting(dirTopaz)
+	if err != nil {
+		t.Fatalf("LoadExisting topaz: %v", err)
+	}
+	toCerbos, err := Build(baseSpec, []*plugin.Plugin{
+		mustLoad(t, res, "cerbos", plugin.SlotAuthorizer, "", nil),
+	}, epTopaz)
+	if err != nil {
+		t.Fatalf("switch topaz -> cerbos failed: %v", err)
+	}
+	p5Cerbos := string(findOp(t, toCerbos, "plat5.yml").Data)
+	if !strings.Contains(p5Cerbos, "roles_property: cerbos.roles") || !strings.Contains(p5Cerbos, "creator_role: admin") || !strings.Contains(p5Cerbos, "roles:") {
+		t.Fatalf("topaz -> cerbos did not seed default roles:\n%s", p5Cerbos)
+	}
+	if strings.Contains(p5Cerbos, "permissions:") {
+		t.Fatalf("topaz -> cerbos seeded forbidden permissions on roles:\n%s", p5Cerbos)
+	}
+	localCerbos := string(findOp(t, toCerbos, config.FileName).Data)
+	if strings.Contains(localCerbos, "permission_separator") {
+		t.Fatalf("topaz -> cerbos should clear stale underscore permission_separator:\n%s", localCerbos)
+	}
+	foundSeedWarn := false
+	for _, w := range toCerbos.Warnings {
+		if strings.Contains(w, "seeded default roles") {
+			foundSeedWarn = true
+			break
+		}
+	}
+	if !foundSeedWarn {
+		t.Fatalf("expected seeded default roles warning, got %v", toCerbos.Warnings)
+	}
+
+	// 3. Even a full-external plugin without explicit roles_property: null must strip stale roles_property.
+	customNoRolesProp := &plugin.Plugin{
+		Dir:  t.TempDir(),
+		Slot: plugin.SlotAuthorizer,
+		Manifest: plugin.Manifest{
+			Schema:      1,
+			Name:        "custom-ext",
+			Type:        plugin.TypeAuthorizer,
+			Description: "Custom external PDP without roles_property: null",
+			Fragments: plugin.Fragments{
+				Plat5: map[string]any{
+					"roles":        nil,
+					"creator_role": nil,
+					"custom_roles": nil,
+					"authorizer":   map[string]any{"mode": "authzen"},
+				},
+				Local: map[string]any{
+					"authorizer": map[string]any{"url": "https://pdp.example.com"},
+				},
+			},
+		},
+	}
+	toExt, err := Build(baseSpec, []*plugin.Plugin{customNoRolesProp}, epCerbos)
+	if err != nil {
+		t.Fatalf("cerbos -> custom external failed: %v", err)
+	}
+	if p5 := string(findOp(t, toExt, "plat5.yml").Data); strings.Contains(p5, "roles_property") {
+		t.Fatalf("expected roles_property to be stripped in !HasRoles branch:\n%s", p5)
+	}
+}
+
+func TestBuildKindInfosTopologicalSort(t *testing.T) {
+	yml := []byte(`kinds:
+  environment:
+    parent: project
+    path: /envs/{environment}
+    list_permission: environment:read
+  project:
+    parent: organization
+    path: /projects/{project}
+    list_permission: project:read
+  team:
+    parent: organization
+    path: /teams/{team}
+    list_permission: team:read
+  organization:
+    path: /orgs/{organization}
+    list_permission: organization:read
+`)
+	infos, names, root := buildKindInfos(yml)
+	want := []string{"organization", "project", "team", "environment"}
+	if strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Fatalf("names = %v, want %v", names, want)
+	}
+	if !root.IsRoot || root.Name != "organization" || infos[0].Name != "organization" {
+		t.Fatalf("root = %+v, infos[0] = %+v", root, infos[0])
+	}
+}
+
+func TestCheckPluginCompatibilityDefaultRBACAndAuthorizerStyle(t *testing.T) {
+	mkSvc := func(name, reqAuthz, reqStyle string) *plugin.Plugin {
+		return &plugin.Plugin{
+			Slot: plugin.SlotService,
+			Manifest: plugin.Manifest{
+				Schema:      1,
+				Name:        name,
+				Type:        plugin.TypeService,
+				Description: name,
+				Requires: plugin.Requires{
+					Authorizer:      reqAuthz,
+					AuthorizerStyle: reqStyle,
+				},
+			},
+		}
+	}
+	mkAuthz := func(name, style string) *plugin.Plugin {
+		return &plugin.Plugin{
+			Slot: plugin.SlotAuthorizer,
+			Manifest: plugin.Manifest{
+				Schema:       1,
+				Name:         name,
+				Type:         plugin.TypeAuthorizer,
+				Description:  name,
+				Capabilities: plugin.Capabilities{AuthorizerStyle: style},
+			},
+		}
+	}
+
+	// On init, unset SlotAuthorizer defaults to plat5-rbac (style rbac).
+	if err := checkPluginCompatibility([]*plugin.Plugin{mkSvc("s1", "plat5-rbac", "")}, true, nil); err != nil {
+		t.Fatalf("unset authorizer should satisfy requires.authorizer=plat5-rbac: %v", err)
+	}
+	if err := checkPluginCompatibility([]*plugin.Plugin{mkSvc("s2", "", "rbac")}, true, nil); err != nil {
+		t.Fatalf("unset authorizer should satisfy requires.authorizer_style=rbac: %v", err)
+	}
+	if err := checkPluginCompatibility([]*plugin.Plugin{mkSvc("s3", "", "any")}, true, nil); err != nil {
+		t.Fatalf("authorizer_style=any should pass: %v", err)
+	}
+	if err := checkPluginCompatibility([]*plugin.Plugin{mkSvc("s4", "", "rebac")}, true, nil); err == nil {
+		t.Fatal("unset authorizer should reject requires.authorizer_style=rebac")
+	}
+
+	// Explicit authorizer style matching.
+	if err := checkPluginCompatibility([]*plugin.Plugin{mkAuthz("topaz", "rebac"), mkSvc("s5", "", "rebac")}, true, nil); err != nil {
+		t.Fatalf("topaz should satisfy rebac: %v", err)
+	}
+	if err := checkPluginCompatibility([]*plugin.Plugin{mkAuthz("topaz", "rebac"), mkSvc("s6", "", "abac")}, true, nil); err == nil {
+		t.Fatal("topaz should reject requires.authorizer_style=abac")
+	}
+
+	// Day-2 add against existing external-authorizer project rejects rbac requirement.
+	extProj := &ExistingProject{
+		Plat5YML: []byte("kinds: {}\nauthorizer:\n  mode: authzen\n"),
+	}
+	if err := checkPluginCompatibility([]*plugin.Plugin{mkSvc("s7", "", "rbac")}, true, extProj); err == nil {
+		t.Fatal("external authorizer project should reject requires.authorizer_style=rbac")
+	}
+	if err := checkPluginCompatibility([]*plugin.Plugin{mkSvc("s8", "", "any")}, true, extProj); err != nil {
+		t.Fatalf("external authorizer project should allow authorizer_style=any: %v", err)
+	}
+}
+
+func TestOperatorAuthorizerFallbackTokenEnvAndCustomOTLPEmptyHeaderValue(t *testing.T) {
+	res := siblingResolver(t)
+	baseSpec := Spec{
+		ProjectID: "small-fixes",
+		Versions:  map[string]string{"plat5": "v0.20.0", "auth": "v0.4.2", "operator": "v0.10.0"},
+	}
+
+	// 1. Fallback operator-authorizer with fragments.local.authorizer.token extracts token_env.
+	fallbackAuthz := &plugin.Plugin{
+		Dir:  t.TempDir(),
+		Slot: plugin.SlotOperatorAuthorizer,
+		Manifest: plugin.Manifest{
+			Schema:      1,
+			Name:        "local-only-pdp",
+			Type:        plugin.TypeAuthorizer,
+			Description: "PDP without fragments.operator",
+			Fragments: plugin.Fragments{
+				Local: map[string]any{
+					"authorizer": map[string]any{
+						"url":     "https://pdp.internal",
+						"timeout": "3s",
+						"token":   "${MY_PDP_TOKEN}",
+					},
+				},
+			},
+		},
+	}
+	plan, err := Build(baseSpec, []*plugin.Plugin{fallbackAuthz}, nil)
+	if err != nil {
+		t.Fatalf("fallback operator-authorizer: %v", err)
+	}
+	opYML := string(findOp(t, plan, "operator.yml").Data)
+	if !strings.Contains(opYML, "token_env: MY_PDP_TOKEN") {
+		t.Fatalf("expected fallback to derive token_env from fragments.local.authorizer.token:\n%s", opYML)
+	}
+
+	// 2. custom-otlp with header_name set and header_value empty must omit otel.headers.
+	otlp := mustLoad(t, res, "custom-otlp", plugin.SlotObservability, "", map[string]string{
+		"endpoint":     "https://api.honeycomb.io",
+		"header_name":  "x-honeycomb-team",
+		"header_value": "",
+	})
+	plan2, err := Build(baseSpec, []*plugin.Plugin{otlp}, nil)
+	if err != nil {
+		t.Fatalf("custom-otlp empty header_value: %v", err)
+	}
+	localYML := string(findOp(t, plan2, config.FileName).Data)
+	if strings.Contains(localYML, "headers:") || strings.Contains(localYML, "OTEL_AUTH_HEADER_VALUE") {
+		t.Fatalf("custom-otlp with empty header_value should omit otel.headers:\n%s", localYML)
+	}
+}

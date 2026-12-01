@@ -124,7 +124,7 @@ Local Auth runs in dev mode: `POST /dev/token` mints a token for any email, and 
 `validate`, `plan`, `apply`, `routes list`, `routes generate`, `config pull`, `login`, `logout`, and `whoami` work against a control plane. `validate` and `routes generate` are offline; the others talk to the local control plane (from `plat5.local.yml` when present, else `http://localhost:5402` and `dev-admin-token`) unless `--control-plane-url` / `PLAT5_CONTROL_PLANE_URL` points elsewhere.
 
 Control-plane credentials resolve in order:
-1. `--token` / `PLAT5_TOKEN` (or `--admin-token` / `PLAT5_ADMIN_TOKEN`)
+1. `--token` / `PLAT5_TOKEN`
 2. `--token-file` / `PLAT5_TOKEN_FILE` (e.g., Kubernetes projected ServiceAccount JWT)
 3. `--token-cmd` / `PLAT5_TOKEN_CMD` (external credential helper printing a token to stdout)
 4. Cached `plat5 login` OIDC session for the target URL (auto-refreshed via `refresh_token`)
@@ -145,21 +145,23 @@ Overlays merge left-to-right with RFC 7396 merge-patch semantics: maps merge rec
 
 How `plat5 start` runs the project on your machine. A deployment never reads it, and it holds nothing that's in `plat5.yml`. Found by walking up from the working directory; `plat5.yml` is the file beside it. Relative paths resolve against its directory. Unknown keys are errors, with a hint that a newer CLI may know them.
 
-`cli:` is the oldest CLI that reads the file. `plat5 init` writes the version that introduced the newest key it uses (`internal/config.SchemaVersion`), not its own version, and every command checks it first: an older CLI says the project needs a newer one and how to upgrade, instead of failing on a key. Raise `SchemaVersion` in a release that adds a key. A dev build, one built without a release version (`go build` from a checkout), passes every floor and says so in one line: `plat5: a dev build (no release version), so plat5.local.yml's cli: >=0.17.0 is not checked`.
+`cli:` is the oldest CLI that reads the file. `plat5 init` writes the version that introduced the newest key it uses (`internal/config.SchemaVersion`), not its own version, and every command checks it first: an older CLI says the project needs a newer one and how to upgrade, instead of failing on a key. Raise `SchemaVersion` in a release that adds a key. A dev build, one built without a release version (`go build` from a checkout), passes every floor and says so in one line: `plat5: a dev build (no release version), so plat5.local.yml's cli: >=0.20.0 is not checked`.
 
 ```yaml
 project_id: my-app                 # plat5 init --project-id, else the directory name; one folder per id, see State
-cli: ">=0.17.0"                    # the oldest plat5 CLI that reads this file
+cli: ">=0.20.0"                    # the oldest plat5 CLI that reads this file
 
 versions:                          # image tags; plat5 init writes the latest of each
   plat5: v0.20.0
   auth: v0.4.2                     # also the operator IdP's
   operator: v0.10.0
 
-modules:                           # auth, observability, operator default true
+modules:                           # auth, operator default true
   auth: true
-  observability: true
   operator: true
+
+observability:
+  mode: local                      # local (lgtm + alloy, default) | alloy-only | off
 
 gateway:                           # optional local gateway overrides
   scope_claim: scope               # AUTH_SCOPE_CLAIM
@@ -260,7 +262,6 @@ The embedded compose files (`internal/bundle/stack`) track `plat5` HEAD, so a `p
 
 Embedded copies tested against sibling checkouts (skipped when siblings aren't present):
 - Config JSON Schemas (`internal/schema/files/` ↔ `plat5/schema/`)
-- Fallback registry index (`internal/registry/fallback_registry.yml` ↔ `registry/registry.yml`)
 - Embedded stack compose files (`internal/bundle/stack/{core,operator,operator-auth}.yml` ↔ `plat5/compose/` & `operator/compose/`)
 
 ## State

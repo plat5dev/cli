@@ -116,6 +116,9 @@ func (idx Index) Validate() error {
 		if strings.TrimSpace(e.Type) == "" {
 			return fmt.Errorf("entry %s: type is required", e.ID)
 		}
+		if !plugin.IsValidRegistryType(e.Type) {
+			return fmt.Errorf("entry %s: unknown type %q", e.ID, e.Type)
+		}
 		if len(e.Versions) == 0 {
 			return fmt.Errorf("entry %s: at least one version is required", e.ID)
 		}

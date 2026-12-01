@@ -285,12 +285,17 @@ func executeExampleInit(res *registry.Resolver, opts *initOptions, dir, exampleR
 	needAuth, needOperator := true, true
 	if rawLocal, err := os.ReadFile(filepath.Join(ex.Dir, config.FileName)); err == nil {
 		if f, err := config.Parse(rawLocal); err == nil {
+			modAuth := true
 			if v, ok := f.Modules[config.ModuleAuth]; ok {
-				needAuth = v
+				modAuth = v
 			}
+			modOp := true
 			if v, ok := f.Modules[config.ModuleOperator]; ok {
-				needOperator = v
+				modOp = v
 			}
+			opLocalAuth := f.Operator.Auth == nil || *f.Operator.Auth
+			needOperator = modOp
+			needAuth = modAuth || (modOp && opLocalAuth && !f.Operator.IdP.AnySet())
 		}
 	}
 

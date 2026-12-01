@@ -41,7 +41,18 @@ func TestUpArgs(t *testing.T) {
 	if c.Stdout != nil {
 		t.Fatal("quiet runner must not attach stdout")
 	}
-	_ = UpOptions{Wait: time.Minute}
+	if got := strings.Join(r.upArgs(UpOptions{Build: true, RemoveOrphans: true}), " "); got != "up -d --build --remove-orphans" {
+		t.Fatalf("Build=true: got %q", got)
+	}
+	if got := strings.Join(r.upArgs(UpOptions{NoBuild: true, RemoveOrphans: true}), " "); got != "up -d --no-build --remove-orphans" {
+		t.Fatalf("NoBuild=true: got %q", got)
+	}
+	if got := strings.Join(r.upArgs(UpOptions{NoBuild: true, Wait: time.Minute}), " "); got != "up -d --no-build --wait --wait-timeout 60" {
+		t.Fatalf("NoBuild+Wait: got %q", got)
+	}
+	if got := strings.Join(r.upArgs(UpOptions{}), " "); got != "up -d" {
+		t.Fatalf("default: got %q", got)
+	}
 }
 
 func TestParsePublished(t *testing.T) {

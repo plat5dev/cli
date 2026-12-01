@@ -253,7 +253,8 @@ func TestComposeConfig(t *testing.T) {
 		"no-operator":  newStack(t, allOn, "operator"),
 		"operator-src": newStack(t, allOn+"source: {operator: ../operator, auth: ../auth}\n"),
 		"own-idp-no-name": newStack(t, `versions: {plat5: v0.8.0}
-modules: {auth: false, observability: false, operator: false}
+modules: {auth: false, operator: false}
+observability: {mode: off}
 idp: {issuer: "https://idp.test", jwks_uri: "https://idp.test/jwks", audiences: [api], name_claims: []}
 `),
 	} {
@@ -705,5 +706,86 @@ otel:
 	}
 	if ir := s.InfraRunner(); ir == nil || ir.ProjectName != "ext-infra" {
 		t.Fatalf("InfraRunner = %+v", ir)
+	}
+}
+
+func TestOverrideInjectsOperatorAuthorizerTokenEnv(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "operator.yml"), `services:
+  identity:
+    url: http://identity:3000
+authorizer:
+  mode: authzen
+  url: https://pdp.example.com
+  token_env: OPERATOR_AUTHORIZER_TOKEN
+`)
+	writeFile(t, filepath.Join(dir, ".env.local"), "OPERATOR_AUTHORIZER_TOKEN=from-dotenv-secret\n")
+
+	f, err := config.Parse([]byte(`project_id: op-tok
+versions: {plat5: v0.20.0, auth: v0.4.2, operator: v0.10.0}
+operator:
+  config: ./operator.yml
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := config.Resolve(f, filepath.Join(dir, config.FileName), config.Overrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	s, err := New(r, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// From .env.local when not set in process env.
+	over := s.override()
+	if !strings.Contains(over, `OPERATOR_AUTHORIZER_TOKEN: "from-dotenv-secret"`) {
+		t.Fatalf("expected OPERATOR_AUTHORIZER_TOKEN from .env.local in override:\n%s", over)
+	}
+
+	// Process env wins over .env.local.
+	t.Setenv("OPERATOR_AUTHORIZER_TOKEN", "from-process-env")
+	over2 := s.override()
+	if !strings.Contains(over2, `OPERATOR_AUTHORIZER_TOKEN: "from-process-env"`) {
+		t.Fatalf("expected process env override for OPERATOR_AUTHORIZER_TOKEN:\n%s", over2)
+	}
+}
+
+func TestOverrideNoBuildPullPolicy(t *testing.T) {
+	dir := t.TempDir()
+	srcPlat5 := filepath.Join(dir, "plat5")
+	if err := os.MkdirAll(srcPlat5, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := config.Parse([]byte(`project_id: nobuild
+modules: {auth: false, operator: false}
+idp:
+  issuer: https://idp.example.com
+  jwks_uri: https://idp.example.com/jwks
+  audiences: [api]
+source:
+  plat5: ./plat5
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := config.Resolve(f, filepath.Join(dir, config.FileName), config.Overrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	s, err := New(r, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if over := s.override(); !strings.Contains(over, "pull_policy: build") || strings.Contains(over, "pull_policy: never") {
+		t.Fatalf("default override should use pull_policy: build:\n%s", over)
+	}
+	s.NoBuild = true
+	if over := s.override(); !strings.Contains(over, "pull_policy: never") || strings.Contains(over, "pull_policy: build") {
+		t.Fatalf("NoBuild override should use pull_policy: never:\n%s", over)
 	}
 }

@@ -90,3 +90,33 @@ func TestValidateAndResolveSiblingRegistry(t *testing.T) {
 		t.Fatalf("Search: %+v %v", results, err)
 	}
 }
+
+func TestParseIndexValidatesEntryType(t *testing.T) {
+	bad := []byte(`schema: 1
+name: test
+entries:
+  - id: foo
+    type: bogus-type
+    description: Bad entry
+    versions:
+      - version: 1.0.0
+        path: foo
+`)
+	if _, err := ParseIndex(bad); err == nil || !strings.Contains(err.Error(), "unknown type") {
+		t.Fatalf("expected unknown type error, got %v", err)
+	}
+
+	good := []byte(`schema: 1
+name: test
+entries:
+  - id: demo
+    type: example
+    description: Valid example entry
+    versions:
+      - version: 1.0.0
+        path: examples/demo
+`)
+	if _, err := ParseIndex(good); err != nil {
+		t.Fatalf("expected valid example type to pass, got %v", err)
+	}
+}

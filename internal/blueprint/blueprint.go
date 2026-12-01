@@ -381,11 +381,12 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 	}
 
 	var (
-		assembledKinds []KindInfo
-		kindNames      []string
-		rootKind       KindInfo
-		hasAuthorizer  = false
-		managesRoles   = true
+		assembledKinds                []KindInfo
+		kindNames                     []string
+		rootKind                      KindInfo
+		hasAuthorizer                 = false
+		managesRoles                  = true
+		addedAuthorizerWantsRolesProp = false
 	)
 	refreshPlat5Meta := func() {
 		assembledKinds, kindNames, rootKind = buildKindInfos(plat5Bytes)
@@ -442,6 +443,13 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 				return err
 			}
 			if patch, ok := rendered.(map[string]any); ok {
+				if p.Slot == plugin.SlotAuthorizer {
+					if authzPatch, ok := patch["authorizer"].(map[string]any); ok {
+						if rp, ok := authzPatch["roles_property"].(string); ok && strings.TrimSpace(rp) != "" {
+							addedAuthorizerWantsRolesProp = true
+						}
+					}
+				}
 				plat5Bytes, err = MergeYAMLNode(plat5Bytes, patch)
 				if err != nil {
 					return fmt.Errorf("%s: merge plat5.yml: %w", p.Manifest.Name, err)
@@ -484,6 +492,16 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 							opAuthz[k] = v
 						}
 					}
+					if _, hasTokenEnv := opAuthz["token_env"]; !hasTokenEnv {
+						if rawTok, ok := authzMap["token"].(string); ok {
+							if envName := extractSingleEnvVar(rawTok); envName != "" {
+								opAuthz["token_env"] = envName
+							}
+						}
+					}
+					if len(operatorBytes) == 0 {
+						operatorBytes = []byte(DefaultOperatorYML)
+					}
 					operatorBytes, err = MergeYAMLNode(operatorBytes, map[string]any{"authorizer": opAuthz})
 					if err != nil {
 						return err
@@ -493,7 +511,7 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		}
 
 		// 4. Apply fragments.local (with operator-idp slot remapping idp → operator.idp
-		// and operator-authorizer omitting customer-plane authorizer: wiring).
+		// and operator-authorizer omitting customer-plane authorizer: and routes: wiring).
 		if len(p.Manifest.Fragments.Local) > 0 {
 			rendered, err := renderAny(p.Manifest.Name+":fragments.local", p.Manifest.Fragments.Local, ctx)
 			if err != nil {
@@ -504,7 +522,7 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 					patch = remapLocalIdPToOperator(patch)
 				}
 				if p.Slot == plugin.SlotOperatorAuthorizer {
-					patch = omitMapKey(patch, "authorizer")
+					patch = omitMapKey(omitMapKey(patch, "authorizer"), "routes")
 				}
 				if len(patch) > 0 {
 					// Ensure secret prompt values are never written into plat5.local.yml.
@@ -572,7 +590,18 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 
 		// 7. Collect env entries, gitignore lines, and next hints.
 		for _, e := range p.Manifest.Fragments.Env {
-			val, err := renderString(p.Manifest.Name+":env."+e.Name, e.Value, ctx)
+			name, err := renderString(p.Manifest.Name+":env.name", e.Name, ctx)
+			if err != nil {
+				return err
+			}
+			name = strings.TrimSpace(name)
+			if name == "" {
+				continue
+			}
+			if !plugin.IsValidEnvName(name) {
+				return fmt.Errorf("%s: fragments.env: invalid env name %q", p.Manifest.Name, name)
+			}
+			val, err := renderString(p.Manifest.Name+":env."+name, e.Value, ctx)
 			if err != nil {
 				return err
 			}
@@ -584,7 +613,7 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 				allSecrets = append(allSecrets, secretEntry{plugin: p.Manifest.Name, value: val})
 			}
 			envEntries = append(envEntries, plugin.EnvEntry{
-				Name:    e.Name,
+				Name:    name,
 				Value:   val,
 				Secret:  e.Secret,
 				Comment: e.Comment,
@@ -609,10 +638,21 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 	}
 
 	// Reconcile fields incompatible with an external authorizer:
-	// - authorizer without roles: strip kinds.<k>.bind_creator.
+	// - When an external authorizer with authorizer.roles_property (e.g. Cerbos)
+	//   is added to a project that has no roles: (e.g. switching from Topaz),
+	//   seed default roles and creator_role so plat5.yml stays valid.
+	// - authorizer without roles: strip kinds.<k>.bind_creator and authorizer.roles_property.
 	// - authorizer with roles: strip roles.<r>.permissions and custom_roles
 	//   so the external PDP is the single source of truth for role→action rules.
 	if routegen.HasExternalAuthorizer(plat5Bytes) {
+		if !routegen.HasRoles(plat5Bytes) && addedAuthorizerWantsRolesProp {
+			var err error
+			plat5Bytes, err = seedDefaultAuthorizerRoles(plat5Bytes)
+			if err != nil {
+				return nil, fmt.Errorf("seed default roles for authorizer: %w", err)
+			}
+			warnings = append(warnings, "seeded default roles (admin, member, developer, viewer) and creator_role: admin in plat5.yml for authorizer with roles_property; review roles and policies")
+		}
 		if routegen.HasRoles(plat5Bytes) {
 			var top struct {
 				Roles       map[string]map[string]any `yaml:"roles"`
@@ -642,9 +682,11 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 			}
 		} else {
 			var top struct {
-				Kinds map[string]map[string]any `yaml:"kinds"`
+				Kinds      map[string]map[string]any `yaml:"kinds"`
+				Authorizer map[string]any            `yaml:"authorizer"`
 			}
 			if yaml.Unmarshal(plat5Bytes, &top) == nil {
+				patch := map[string]any{}
 				kindPatch := map[string]any{}
 				for kName, km := range top.Kinds {
 					if _, has := km["bind_creator"]; has {
@@ -652,10 +694,16 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 					}
 				}
 				if len(kindPatch) > 0 {
+					patch["kinds"] = kindPatch
+				}
+				if _, has := top.Authorizer["roles_property"]; has {
+					patch["authorizer"] = map[string]any{"roles_property": nil}
+				}
+				if len(patch) > 0 {
 					var err error
-					plat5Bytes, err = MergeYAMLNode(plat5Bytes, map[string]any{"kinds": kindPatch})
+					plat5Bytes, err = MergeYAMLNode(plat5Bytes, patch)
 					if err != nil {
-						return nil, fmt.Errorf("strip kinds.*.bind_creator: %w", err)
+						return nil, fmt.Errorf("strip authorizer-incompatible fields: %w", err)
 					}
 				}
 			}
@@ -780,6 +828,8 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 	}
 	if permSep != config.DefaultPermissionSeparator {
 		localPatch["routes"] = map[string]any{"permission_separator": permSep}
+	} else if isAdd && beforePermSep != permSep {
+		localPatch["routes"] = map[string]any{"permission_separator": nil}
 	}
 	if len(localPatch) > 0 {
 		localBytes, err = MergeYAMLNode(localBytes, localPatch)
@@ -988,6 +1038,7 @@ func baseLocalYML(spec Spec, hasOperator bool) []byte {
 func checkPluginCompatibility(plugins []*plugin.Plugin, hasOperator bool, existing *ExistingProject) error {
 	singleSlot := map[string]string{}
 	byID := map[string]*plugin.Plugin{}
+	var authorizerPlugin *plugin.Plugin
 	for _, p := range plugins {
 		byID[p.Manifest.Name] = p
 		if p.Manifest.Requires.Operator && !hasOperator {
@@ -998,6 +1049,9 @@ func checkPluginCompatibility(plugins []*plugin.Plugin, hasOperator bool, existi
 				return fmt.Errorf("slot %s cannot have both %s and %s", p.Slot, prev, p.Manifest.Name)
 			}
 			singleSlot[p.Slot] = p.Manifest.Name
+		}
+		if p.Slot == plugin.SlotAuthorizer {
+			authorizerPlugin = p
 		}
 	}
 	existingHasAuthorizer := false
@@ -1010,16 +1064,45 @@ func checkPluginCompatibility(plugins []*plugin.Plugin, hasOperator bool, existi
 		}
 	}
 	for _, p := range plugins {
-		if req := p.Manifest.Requires.Authorizer; req != "" {
-			got := singleSlot[plugin.SlotAuthorizer]
+		req := strings.TrimSpace(p.Manifest.Requires.Authorizer)
+		reqStyle := strings.TrimSpace(p.Manifest.Requires.AuthorizerStyle)
+		if req != "" {
 			if existing == nil {
+				got := singleSlot[plugin.SlotAuthorizer]
+				if got == "" {
+					got = "plat5-rbac"
+				}
 				if got != req {
 					return fmt.Errorf("%s requires authorizer %q (pass --authorizer %s)", p.Manifest.Name, req, req)
 				}
-			} else if got != "" && got != req {
-				return fmt.Errorf("%s requires authorizer %q (got %q)", p.Manifest.Name, req, got)
-			} else if got == "" && req != "plat5-rbac" && !existingHasAuthorizer {
+			} else if got := singleSlot[plugin.SlotAuthorizer]; got != "" {
+				if got != req {
+					return fmt.Errorf("%s requires authorizer %q (got %q)", p.Manifest.Name, req, got)
+				}
+			} else if req != "plat5-rbac" && !existingHasAuthorizer {
 				return fmt.Errorf("%s requires authorizer %q (run plat5 add %s first)", p.Manifest.Name, req, req)
+			} else if req == "plat5-rbac" && existingHasAuthorizer {
+				return fmt.Errorf("%s requires authorizer %q, but project uses an external authorizer", p.Manifest.Name, req)
+			}
+		}
+		if reqStyle != "" && reqStyle != "any" {
+			if existing == nil {
+				gotStyle := "rbac"
+				if authorizerPlugin != nil {
+					gotStyle = strings.TrimSpace(authorizerPlugin.Manifest.Capabilities.AuthorizerStyle)
+				}
+				if gotStyle != reqStyle {
+					return fmt.Errorf("%s requires authorizer style %q (got %q)", p.Manifest.Name, reqStyle, gotStyle)
+				}
+			} else if authorizerPlugin != nil {
+				gotStyle := strings.TrimSpace(authorizerPlugin.Manifest.Capabilities.AuthorizerStyle)
+				if gotStyle != reqStyle {
+					return fmt.Errorf("%s requires authorizer style %q (got %q)", p.Manifest.Name, reqStyle, gotStyle)
+				}
+			} else if !existingHasAuthorizer && reqStyle != "rbac" {
+				return fmt.Errorf("%s requires authorizer style %q (project uses built-in rbac)", p.Manifest.Name, reqStyle)
+			} else if existingHasAuthorizer && reqStyle == "rbac" {
+				return fmt.Errorf("%s requires authorizer style %q, but project uses an external authorizer", p.Manifest.Name, reqStyle)
 			}
 		}
 		for _, c := range p.Manifest.Conflicts {
@@ -1041,6 +1124,66 @@ func checkPluginCompatibility(plugins []*plugin.Plugin, hasOperator bool, existi
 		}
 	}
 	return nil
+}
+
+// seedDefaultAuthorizerRoles seeds role definitions (without permissions) and creator_role: admin
+// for a project switching from an authorizer without roles to one that declares
+// authorizer.roles_property (such as Cerbos).
+func seedDefaultAuthorizerRoles(plat5Bytes []byte) ([]byte, error) {
+	infos, allKinds, _ := buildKindInfos(plat5Bytes)
+	if len(allKinds) == 0 {
+		return nil, fmt.Errorf("plat5.yml has no kinds to bind roles at")
+	}
+	var rootKinds []string
+	for _, inf := range infos {
+		if inf.IsRoot {
+			rootKinds = append(rootKinds, inf.Name)
+		}
+	}
+	if len(rootKinds) == 0 {
+		rootKinds = allKinds[:1]
+	}
+	allAny := make([]any, len(allKinds))
+	for i, k := range allKinds {
+		allAny[i] = k
+	}
+	rootAny := make([]any, len(rootKinds))
+	for i, k := range rootKinds {
+		rootAny[i] = k
+	}
+	patch := map[string]any{
+		"roles": map[string]any{
+			"admin": map[string]any{
+				"bindable_at": allAny,
+			},
+			"member": map[string]any{
+				"bindable_at": rootAny,
+			},
+			"developer": map[string]any{
+				"includes":    []any{"member"},
+				"bindable_at": allAny,
+			},
+			"viewer": map[string]any{
+				"includes":    []any{"member"},
+				"bindable_at": allAny,
+			},
+		},
+		"creator_role": "admin",
+	}
+	return MergeYAMLNode(plat5Bytes, patch)
+}
+
+// extractSingleEnvVar extracts VAR from a "${VAR}" reference, or "" otherwise.
+func extractSingleEnvVar(raw string) string {
+	s := strings.TrimSpace(raw)
+	if !strings.HasPrefix(s, "${") || !strings.HasSuffix(s, "}") {
+		return ""
+	}
+	inner := strings.TrimSpace(s[2 : len(s)-1])
+	if !plugin.IsValidEnvName(inner) {
+		return ""
+	}
+	return inner
 }
 
 func isIntegrationSlot(slot string) bool {
