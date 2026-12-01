@@ -54,12 +54,12 @@ func TestValidateAndResolveSiblingRegistry(t *testing.T) {
 		{"auth0", plugin.TypeIdP},
 		{"cerbos", plugin.TypeAuthorizer},
 		{"go-fiber-service", plugin.TypeService},
-		{"go-fiber-tasks-api", plugin.TypeService},
-		{"go-topaz-documents-api", plugin.TypeService},
+		{"bun-effect-service", plugin.TypeService},
+		{"node-fastify-service", plugin.TypeService},
 		{"solid-customer-console", plugin.TypeCustomerConsole},
+		{"solid-operator-console", plugin.TypeOperatorConsole},
 		{"grafana-cloud", plugin.TypeObservability},
 		{"github-actions", plugin.TypeCI},
-		{"b2b-saas", plugin.TypeRecipe},
 	} {
 		p, err := res.Resolve(tc.ref)
 		if err != nil {
@@ -70,6 +70,19 @@ func TestValidateAndResolveSiblingRegistry(t *testing.T) {
 			t.Errorf("Resolve(%q): type=%q, want %q", tc.ref, p.Manifest.Type, tc.wantType)
 		}
 		p.Close()
+	}
+
+	// Standalone examples resolve via ResolveExample and are rejected by Resolve (plat5 add).
+	for _, exID := range []string{"tasks-saas", "topaz-documents", "enterprise-sso"} {
+		if _, err := res.Resolve(exID); err == nil || !strings.Contains(err.Error(), "--example") {
+			t.Errorf("Resolve(%q) should suggest --example, got %v", exID, err)
+		}
+		ex, err := res.ResolveExample(exID)
+		if err != nil {
+			t.Errorf("ResolveExample(%q): %v", exID, err)
+			continue
+		}
+		ex.Close()
 	}
 
 	results, err := res.Search("cerbos", plugin.TypeAuthorizer)

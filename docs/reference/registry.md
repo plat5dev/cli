@@ -21,14 +21,23 @@ entries:
         cli: ">=0.20.0"
         path: idp/auth0
 
-  - id: go-fiber-tasks-api
+  - id: go-fiber-service
     type: service
-    description: Go + Fiber tasks & profile reference API
-    tags: [go, fiber, tasks, reference]
+    description: Bare Go + Fiber domain service mounted at /<name> (use --as <name>)
+    tags: [default, go, fiber, starter]
     versions:
       - version: 1.0.0
         cli: ">=0.20.0"
-        source: plat5dev/templates//services/go-fiber-tasks-api@master
+        source: plat5dev/templates//services/go-fiber-service@master
+
+  - id: tasks-saas
+    type: example
+    description: Complete B2B SaaS tasks & profile demo with Go Fiber API and Solid consoles
+    tags: [default, saas, go, solid]
+    versions:
+      - version: 1.0.0
+        cli: ">=0.20.0"
+        source: plat5dev/templates//examples/tasks-saas@master
 
   - id: stripe-billing
     type: service
@@ -88,7 +97,7 @@ When resolving an entry without an explicit `@version`, the CLI walks `versions`
 
 ## Plugin reference syntax
 
-Every slot flag (`--preset`, `--service`, `--idp`, `--authorizer`, `--operator-idp`, `--operator-authorizer`, `--customer-console`, `--operator-console`, `--observability`, `--ci`, `--deploy`, `--recipe`) and `plat5 add <ref>` accept the same reference forms:
+Every slot flag (`--service`, `--idp`, `--authorizer`, `--operator-idp`, `--operator-authorizer`, `--customer-console`, `--operator-console`, `--observability`, `--ci`, `--deploy`), `--example`, and `plat5 add <ref>` accept the same reference forms:
 
 | Form | Example | Resolution |
 |------|---------|------------|

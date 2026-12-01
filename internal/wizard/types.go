@@ -103,7 +103,7 @@ type Options struct {
 // Result is the finalized selection produced by the wizard.
 type Result struct {
 	Dir        string
-	Recipe     string
+	Example    string
 	Slots      map[string][]string
 	NoOperator bool
 	Cancelled  bool

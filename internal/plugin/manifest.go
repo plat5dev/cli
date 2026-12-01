@@ -17,9 +17,8 @@ import (
 
 const ManifestName = "plat5.plugin.yml"
 
-// Plugin types (plat5.plugin.yml type:).
+// Plugin types (plat5.plugin.yml type: and registry.yml type:).
 const (
-	TypePreset          = "preset"
 	TypeIdP             = "idp"
 	TypeAuthorizer      = "authorizer"
 	TypeService         = "service"
@@ -28,12 +27,11 @@ const (
 	TypeObservability   = "observability"
 	TypeCI              = "ci"
 	TypeDeploy          = "deploy"
-	TypeRecipe          = "recipe"
+	TypeExample         = "example"
 )
 
 // Project slots where plugins attach.
 const (
-	SlotPreset             = "preset"
 	SlotIdP                = "idp"
 	SlotAuthorizer         = "authorizer"
 	SlotService            = "service"
@@ -47,7 +45,6 @@ const (
 )
 
 var validTypes = map[string]bool{
-	TypePreset:          true,
 	TypeIdP:             true,
 	TypeAuthorizer:      true,
 	TypeService:         true,
@@ -56,7 +53,6 @@ var validTypes = map[string]bool{
 	TypeObservability:   true,
 	TypeCI:              true,
 	TypeDeploy:          true,
-	TypeRecipe:          true,
 }
 
 var nameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
@@ -82,15 +78,13 @@ type Manifest struct {
 	Fragments    Fragments    `yaml:"fragments"`
 	App          App          `yaml:"app"`
 	Next         []string     `yaml:"next"`
-	Recipe       RecipeMap    `yaml:"recipe"`
 }
 
 // Requires declares compatibility prerequisites.
 type Requires struct {
-	Kinds           []string `yaml:"kinds"`
-	Authorizer      string   `yaml:"authorizer"`
-	AuthorizerStyle string   `yaml:"authorizer_style"`
-	Operator        bool     `yaml:"operator"`
+	Authorizer      string `yaml:"authorizer"`
+	AuthorizerStyle string `yaml:"authorizer_style"`
+	Operator        bool   `yaml:"operator"`
 }
 
 // Conflict declares an explicit incompatibility.
@@ -195,35 +189,6 @@ type App struct {
 	Web string `yaml:"web"`
 }
 
-// RecipeMap maps slot names to one or more plugin references.
-type RecipeMap map[string][]string
-
-// UnmarshalYAML accepts either a scalar string or a list of strings per slot.
-func (r *RecipeMap) UnmarshalYAML(value *yaml.Node) error {
-	if value.Kind != yaml.MappingNode {
-		return fmt.Errorf("recipe must be a mapping")
-	}
-	out := RecipeMap{}
-	for i := 0; i+1 < len(value.Content); i += 2 {
-		k := value.Content[i].Value
-		v := value.Content[i+1]
-		switch v.Kind {
-		case yaml.ScalarNode:
-			out[k] = []string{v.Value}
-		case yaml.SequenceNode:
-			var list []string
-			if err := v.Decode(&list); err != nil {
-				return err
-			}
-			out[k] = list
-		default:
-			return fmt.Errorf("recipe.%s: expected string or list of strings", k)
-		}
-	}
-	*r = out
-	return nil
-}
-
 // Plugin is a loaded plugin directory on disk.
 type Plugin struct {
 	Dir      string
@@ -318,9 +283,6 @@ func (m Manifest) Validate() error {
 			return fmt.Errorf("%s requires fragments.compose and app.web", m.Type)
 		}
 	}
-	if m.Type == TypeRecipe && len(m.Recipe) == 0 {
-		return fmt.Errorf("recipe plugin requires non-empty recipe: map")
-	}
 	seenKeys := map[string]bool{}
 	for _, p := range m.Prompts {
 		if !promptKeyRE.MatchString(p.Key) {
@@ -362,8 +324,6 @@ func (m Manifest) DefaultTarget() string {
 		return m.Target
 	}
 	switch m.Type {
-	case TypePreset, TypeRecipe:
-		return ""
 	case TypeIdP:
 		return "idp"
 	case TypeAuthorizer:
@@ -404,8 +364,6 @@ func (p *Plugin) TargetDir() string {
 // DefaultSlot returns the default project slot for a plugin type.
 func DefaultSlot(typ string) string {
 	switch typ {
-	case TypePreset:
-		return SlotPreset
 	case TypeIdP:
 		return SlotIdP
 	case TypeAuthorizer:

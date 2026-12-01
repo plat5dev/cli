@@ -18,14 +18,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const (
-	presetMinimal = "minimal"
-	presetSaaS    = "saas"
-)
-
 type initOptions struct {
-	recipe             string
-	preset             string
+	example            string
 	services           []string
 	idp                string
 	authorizer         string
@@ -53,19 +47,20 @@ func newInitCmd() *cobra.Command {
 	opts := &initOptions{}
 	cmd := &cobra.Command{
 		Use:   "init [directory]",
-		Short: "Create a composable Plat5 project",
-		Long: `Create a Plat5 project from composable plugins and recipes, then cd into it
-and run plat5 start.
+		Short: "Create a Plat5 project from integrations, templates, or a standalone example",
+		Long: `Create a Plat5 project with the built-in organization -> project starting config,
+choosing integrations (IdP, authorizer, observability, CI, deploy) and starter
+templates (services, consoles), or copy a standalone runnable example.
 
 Run interactively on a terminal (with no selection flags) to launch the setup
 wizard, or pass flags directly to script any stack:
 
   plat5 init my-app
   plat5 init my-app -y
-  plat5 init my-app --recipe quickstart -y
-  plat5 init my-app --recipe b2b-saas --idp okta --authorizer cerbos -y
-  plat5 init my-app --service go-fiber-service:orders --service bun-effect-service:billing -y
-  plat5 init my-app --preset minimal --idp none --operator none --observability none -y
+  plat5 init my-app --service go-fiber-service --customer-console solid-customer-console -y
+  plat5 init my-app --idp okta --authorizer cerbos --service go-fiber-service:orders -y
+  plat5 init my-app --idp none --operator none --observability none -y
+  plat5 init my-tasks-app --example tasks-saas -y
 
 Every optional layer accepts "none" to turn it off explicitly:
 
@@ -77,9 +72,9 @@ Every optional layer accepts "none" to turn it off explicitly:
   --customer-console none    omit the customer console
   --operator-console none    omit the operator console
 
-Plugins are resolved from configured registries (default: plat5dev/registry),
-owner/repo//subdir@ref, git URLs, .tar.gz URLs, or local directories. Add more
-layers anytime with plat5 add.
+Integrations, templates, and examples are resolved from configured registries
+(default: plat5dev/registry), owner/repo//subdir@ref, git URLs, .tar.gz URLs,
+or local directories. Add more integrations or templates anytime with plat5 add.
 
 Contributors: --sources .. resolves plat5, auth, operator, registry, and
 templates from sibling checkouts in that directory.`,
@@ -90,22 +85,21 @@ templates from sibling checkouts in that directory.`,
 	}
 
 	f := cmd.Flags()
-	f.StringVar(&opts.recipe, "recipe", "", "Named recipe from a registry or repo (e.g. quickstart, b2b-saas, enterprise-sso)")
-	f.StringVar(&opts.preset, "preset", "", "Hierarchy & access preset (minimal, saas, enterprise)")
-	f.StringArrayVar(&opts.services, "service", nil, "Add a type: service plugin (repeatable; optional :name alias, e.g. go-fiber-service:orders)")
-	f.StringVar(&opts.idp, "idp", "", "Customer IdP plugin (plat5-auth, auth0, okta, keycloak, custom-oidc, or none)")
-	f.StringVar(&opts.authorizer, "authorizer", "", "Customer authorizer plugin (plat5-rbac, cerbos, topaz, custom-authzen)")
+	f.StringVar(&opts.example, "example", "", "Copy a standalone runnable example (e.g. tasks-saas, topaz-documents, enterprise-sso)")
+	f.StringArrayVar(&opts.services, "service", nil, "Add a service template (repeatable; optional :name alias, e.g. go-fiber-service:orders)")
+	f.StringVar(&opts.idp, "idp", "", "Customer IdP integration (plat5-auth, auth0, okta, keycloak, custom-oidc, or none)")
+	f.StringVar(&opts.authorizer, "authorizer", "", "Customer authorizer integration (plat5-rbac, cerbos, topaz, custom-authzen)")
 	f.StringVar(&opts.operator, "operator", "", "Operator plane (enabled or none)")
-	f.StringVar(&opts.operatorIdP, "operator-idp", "", "Operator IdP plugin (plat5-auth, okta, auth0, custom-oidc, or none)")
-	f.StringVar(&opts.operatorAuthorizer, "operator-authorizer", "", "Operator authorizer plugin (cerbos, topaz, custom-authzen, or none)")
-	f.StringVar(&opts.customerConsole, "customer-console", "", "Customer console plugin (solid-customer-console, owner/repo, or none)")
-	f.StringVar(&opts.operatorConsole, "operator-console", "", "Operator console plugin (solid-operator-console, owner/repo, or none)")
-	f.StringVar(&opts.observability, "observability", "", "Observability plugin (local-lgtm, grafana-cloud, custom-otlp, or none)")
-	f.StringArrayVar(&opts.ci, "ci", nil, "CI workflow plugin (repeatable, e.g. github-actions)")
-	f.StringArrayVar(&opts.deploy, "deploy", nil, "Deploy / overlay plugin (repeatable, e.g. env-overlays)")
-	f.StringArrayVar(&opts.set, "set", nil, "Set a plugin prompt value: plugin.key=value or slot.key=value (repeatable)")
+	f.StringVar(&opts.operatorIdP, "operator-idp", "", "Operator IdP integration (plat5-auth, okta, auth0, custom-oidc, or none)")
+	f.StringVar(&opts.operatorAuthorizer, "operator-authorizer", "", "Operator authorizer integration (cerbos, topaz, custom-authzen, or none)")
+	f.StringVar(&opts.customerConsole, "customer-console", "", "Customer console template (solid-customer-console, owner/repo, or none)")
+	f.StringVar(&opts.operatorConsole, "operator-console", "", "Operator console template (solid-operator-console, owner/repo, or none)")
+	f.StringVar(&opts.observability, "observability", "", "Observability integration (local-lgtm, grafana-cloud, custom-otlp, or none)")
+	f.StringArrayVar(&opts.ci, "ci", nil, "CI workflow integration (repeatable, e.g. github-actions)")
+	f.StringArrayVar(&opts.deploy, "deploy", nil, "Deploy / overlay integration (repeatable, e.g. env-overlays)")
+	f.StringArrayVar(&opts.set, "set", nil, "Set an integration prompt value: plugin.key=value or slot.key=value (repeatable)")
 	f.StringVar(&opts.registrySrc, "registry", "", "Override the default registry source (owner/repo or local dir)")
-	f.StringVar(&opts.ref, "ref", "", "Git ref of downloaded plugins (default master)")
+	f.StringVar(&opts.ref, "ref", "", "Git ref of downloaded entries (default master)")
 	f.StringVar(&opts.sourcesDir, "sources", "", "Resolve first-party repos from sibling checkouts in this directory (plat5, auth, operator, registry, templates)")
 	f.StringVar(&opts.projectID, "project-id", "", "Project id written to plat5.local.yml (default: the directory's name)")
 	f.StringArrayVar(&opts.versions, "version", nil, "Pin an image: plat5=v0.20.0 (repeatable; default the latest tag)")
@@ -118,9 +112,22 @@ templates from sibling checkouts in that directory.`,
 
 func hasSelectionFlags(cmd *cobra.Command) bool {
 	for _, name := range []string{
-		"recipe", "preset", "service", "idp", "authorizer", "operator",
+		"example", "service", "idp", "authorizer", "operator",
 		"operator-idp", "operator-authorizer", "customer-console", "operator-console",
 		"observability", "ci", "deploy", "set", "dry-run",
+	} {
+		if cmd.Flags().Changed(name) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasLayerFlags(cmd *cobra.Command) bool {
+	for _, name := range []string{
+		"service", "idp", "authorizer", "operator",
+		"operator-idp", "operator-authorizer", "customer-console", "operator-console",
+		"observability", "ci", "deploy", "set",
 	} {
 		if cmd.Flags().Changed(name) {
 			return true
@@ -179,7 +186,22 @@ func runInit(cmd *cobra.Command, args []string, opts *initOptions) error {
 		if err != nil {
 			return err
 		}
-		return executeBlueprintInit(res, opts, wres.Dir, wres.Recipe, wres.Slots, wres.NoOperator)
+		if wres.Example != "" {
+			return executeExampleInit(res, opts, wres.Dir, wres.Example)
+		}
+		return executeBlueprintInit(res, opts, wres.Dir, wres.Slots, wres.NoOperator)
+	}
+
+	dir := "."
+	if len(args) == 1 {
+		dir = args[0]
+	}
+
+	if opts.example != "" {
+		if hasLayerFlags(cmd) {
+			return errors.New("--example copies a standalone project and cannot be combined with integration or template flags (edit the copied project or run `plat5 add` after init)")
+		}
+		return executeExampleInit(res, opts, dir, opts.example)
 	}
 
 	noOperator, err := parseOperatorMode(opts.operator)
@@ -198,15 +220,7 @@ func runInit(cmd *cobra.Command, args []string, opts *initOptions) error {
 		}
 	}
 
-	dir := "."
-	if len(args) == 1 {
-		dir = args[0]
-	}
-
 	slots := map[string][]string{}
-	if opts.preset != "" {
-		slots[plugin.SlotPreset] = []string{opts.preset}
-	}
 	if opts.idp != "" {
 		slots[plugin.SlotIdP] = []string{opts.idp}
 	}
@@ -238,10 +252,10 @@ func runInit(cmd *cobra.Command, args []string, opts *initOptions) error {
 		slots[plugin.SlotDeploy] = append([]string(nil), opts.deploy...)
 	}
 
-	return executeBlueprintInit(res, opts, dir, opts.recipe, slots, noOperator)
+	return executeBlueprintInit(res, opts, dir, slots, noOperator)
 }
 
-func executeBlueprintInit(res *registry.Resolver, opts *initOptions, dir, recipeRef string, explicitSlots map[string][]string, noOperator bool) error {
+func executeExampleInit(res *registry.Resolver, opts *initOptions, dir, exampleRef string) error {
 	absDir, err := filepath.Abs(prompt.ExpandPath(dir))
 	if err != nil {
 		return err
@@ -262,32 +276,97 @@ func executeBlueprintInit(res *registry.Resolver, opts *initOptions, dir, recipe
 		}
 	}
 
-	// Expand recipe first, then apply explicit slot selections on top.
-	slots := map[string][]string{}
-	if recipeRef != "" {
-		rp, err := res.Resolve(recipeRef)
-		if err != nil {
-			return err
-		}
-		defer rp.Close()
-		if rp.Manifest.Type != plugin.TypeRecipe {
-			return fmt.Errorf("--recipe %q is type %s, want recipe", recipeRef, rp.Manifest.Type)
-		}
-		for slot, refs := range rp.Manifest.Recipe {
-			slots[slot] = append([]string(nil), refs...)
-		}
+	ex, err := res.ResolveExample(exampleRef)
+	if err != nil {
+		return err
 	}
-	for slot, refs := range explicitSlots {
-		slots[slot] = append([]string(nil), refs...)
+	defer ex.Close()
+
+	needAuth, needOperator := true, true
+	if rawLocal, err := os.ReadFile(filepath.Join(ex.Dir, config.FileName)); err == nil {
+		if f, err := config.Parse(rawLocal); err == nil {
+			if v, ok := f.Modules[config.ModuleAuth]; ok {
+				needAuth = v
+			}
+			if v, ok := f.Modules[config.ModuleOperator]; ok {
+				needOperator = v
+			}
+		}
 	}
 
-	// Apply sensible defaults if unset.
-	if len(slots[plugin.SlotPreset]) == 0 {
-		if len(slots[plugin.SlotService]) > 0 {
-			slots[plugin.SlotPreset] = []string{presetSaaS}
-		} else {
-			slots[plugin.SlotPreset] = []string{presetMinimal}
+	sources := map[string]string{}
+	if opts.sourcesDir != "" {
+		sources = sourcesFrom(absIfSet(opts.sourcesDir))
+	}
+	versionPins := map[string]string{}
+	if err := parsePairs("--version", opts.versions, config.Sources, versionPins); err != nil {
+		return err
+	}
+	versions, err := resolveVersions(versionPins, sources, needAuth, needOperator)
+	if err != nil {
+		return err
+	}
+
+	spec := blueprint.Spec{
+		ProjectID: projectID,
+		Versions:  versions,
+		Sources:   sources,
+	}
+	plan, err := blueprint.BuildExample(spec, ex.Dir, exampleRef)
+	if err != nil {
+		return err
+	}
+	if opts.dryRun {
+		fmt.Printf("Plan for %s (example %s):\n", projectID, exampleRef)
+		fmt.Print(plan.FormatDryRun())
+		fmt.Printf("\nReproduce:\n  %s\n", plan.ReproduceCmd)
+		return nil
+	}
+
+	if err := os.MkdirAll(absDir, 0o755); err != nil {
+		return err
+	}
+	written, err := plan.Apply(absDir, opts.force)
+	if err != nil {
+		return err
+	}
+	fmt.Println("Created", relPath(mustGetwd(), absDir)+":")
+	for _, rel := range written {
+		fmt.Println("  wrote", rel)
+	}
+	fmt.Printf("\nReproduce this setup:\n  %s\n", plan.ReproduceCmd)
+	fmt.Println("\nNext:")
+	if wd, _ := os.Getwd(); filepath.Clean(wd) != filepath.Clean(absDir) {
+		fmt.Printf("  cd %s\n", relPath(wd, absDir))
+	}
+	fmt.Println("  plat5 start")
+	return nil
+}
+
+func executeBlueprintInit(res *registry.Resolver, opts *initOptions, dir string, explicitSlots map[string][]string, noOperator bool) error {
+	absDir, err := filepath.Abs(prompt.ExpandPath(dir))
+	if err != nil {
+		return err
+	}
+	devPath := filepath.Join(absDir, config.FileName)
+	if !opts.dryRun {
+		if _, err := os.Stat(devPath); err == nil && !opts.force {
+			return fmt.Errorf("%s already exists (--force to overwrite it)", devPath)
 		}
+	}
+	projectID, err := initProjectIDFor(absDir, opts.projectID)
+	if err != nil {
+		return err
+	}
+	if !opts.dryRun {
+		if _, err := guardOwner(projectID, absDir, true); err != nil {
+			return err
+		}
+	}
+
+	slots := map[string][]string{}
+	for slot, refs := range explicitSlots {
+		slots[slot] = append([]string(nil), refs...)
 	}
 	if noOperator {
 		delete(slots, plugin.SlotOperatorConsole)
@@ -541,7 +620,7 @@ func runForm(fields []huh.Field) error {
 		return errors.New("cancelled")
 	}
 	if err != nil && strings.Contains(err.Error(), "TTY") {
-		return errors.New("no terminal to ask on: pass -y with slot flags or --recipe")
+		return errors.New("no terminal to ask on: pass -y with flags or --example")
 	}
 	return err
 }

@@ -34,7 +34,7 @@ var rootCmd = &cobra.Command{
 	Short: "Run Plat5 locally, and manage a deployment's config",
 	Long: `Run Plat5 locally, and manage a deployment's config.
 
-  plat5 init my-app      create a project from composable plugins or recipes
+  plat5 init my-app      create a project from integrations, templates, or an example
   cd my-app
   plat5 add <plugin>     add a service, IdP, authorizer, observability, CI, or deploy plugin
   plat5 registry search  browse available plugins across registries

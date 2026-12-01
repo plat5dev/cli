@@ -111,8 +111,8 @@ func assertValidAppliedProject(t *testing.T, dir string, secretMarkers []string)
 	}
 }
 
-// TestCombinatorialInitMatrix exhaustively validates preset x auth x authz x
-// observability, all services, all recipes, and operator configurations in memory.
+// TestCombinatorialInitMatrix exhaustively validates auth x authz, all
+// services x observability, all standalone examples, and operator configs.
 func TestCombinatorialInitMatrix(t *testing.T) {
 	res := siblingResolver(t)
 	baseSpec := Spec{
@@ -120,73 +120,30 @@ func TestCombinatorialInitMatrix(t *testing.T) {
 		Versions:  map[string]string{"plat5": "v0.19.0", "auth": "v0.4.2", "operator": "v0.9.0"},
 	}
 
-	presets := []string{"minimal", "saas", "enterprise"}
 	auths := []string{"plat5-auth", "auth0", "okta", "keycloak", "custom-oidc"}
 	authzs := []string{"plat5-rbac", "cerbos", "topaz", "custom-authzen"}
 	observabilities := []string{"local-lgtm", "grafana-cloud", "custom-otlp"}
 
-	// 1. Full cross-product: preset x auth x authz (3 * 5 * 4 = 60 combos)
-	for _, pr := range presets {
-		for _, au := range auths {
-			for _, az := range authzs {
-				name := pr + "/" + au + "/" + az
-				t.Run(name, func(t *testing.T) {
-					pPreset := mustLoad(t, res, pr, plugin.SlotPreset, "", nil)
-					pAuth := mustLoad(t, res, au, plugin.SlotIdP, "", nil)
-					pAuth.Prompts = samplePrompts(pAuth)
-					pAuthZ := mustLoad(t, res, az, plugin.SlotAuthorizer, "", nil)
-					pAuthZ.Prompts = samplePrompts(pAuthZ)
-
-					var secrets []string
-					for _, p := range []*plugin.Plugin{pAuth, pAuthZ} {
-						for _, pm := range p.Manifest.Prompts {
-							if pm.Type == "secret" && p.Prompts[pm.Key] != "" {
-								secrets = append(secrets, p.Prompts[pm.Key])
-							}
-						}
-					}
-
-					plan, err := Build(baseSpec, []*plugin.Plugin{pPreset, pAuth, pAuthZ}, nil)
-					if err != nil {
-						t.Fatalf("Build(%s): %v", name, err)
-					}
-					dir := t.TempDir()
-					if _, err := plan.Apply(dir, false); err != nil {
-						t.Fatalf("Apply(%s): %v", name, err)
-					}
-					assertValidAppliedProject(t, dir, secrets)
-				})
-			}
-		}
-	}
-
-	// 2. All services x compatible presets + observability modes
-	services := []string{
-		"go-fiber-service", "bun-effect-service", "node-fastify-service",
-		"go-fiber-tasks-api", "bun-effect-tasks-api", "node-fastify-tasks-api", "go-topaz-documents-api",
-	}
-	for _, svc := range services {
-		for _, obs := range observabilities {
-			name := "svc/" + svc + "/" + obs
+	// 1. Full cross-product: auth x authz (5 * 4 = 20 combos) against built-in default plat5.yml
+	for _, au := range auths {
+		for _, az := range authzs {
+			name := au + "/" + az
 			t.Run(name, func(t *testing.T) {
-				pPreset := mustLoad(t, res, "saas", plugin.SlotPreset, "", nil)
-				pSvc := mustLoad(t, res, svc, plugin.SlotService, "api", nil)
-				pObs := mustLoad(t, res, obs, plugin.SlotObservability, "", nil)
-				pObs.Prompts = samplePrompts(pObs)
-				pCust := mustLoad(t, res, "solid-customer-console", plugin.SlotCustomerConsole, "", nil)
-				pOp := mustLoad(t, res, "solid-operator-console", plugin.SlotOperatorConsole, "", nil)
+				pAuth := mustLoad(t, res, au, plugin.SlotIdP, "", nil)
+				pAuth.Prompts = samplePrompts(pAuth)
+				pAuthZ := mustLoad(t, res, az, plugin.SlotAuthorizer, "", nil)
+				pAuthZ.Prompts = samplePrompts(pAuthZ)
 
 				var secrets []string
-				for _, pm := range pObs.Manifest.Prompts {
-					if pm.Type == "secret" && pObs.Prompts[pm.Key] != "" {
-						secrets = append(secrets, pObs.Prompts[pm.Key])
+				for _, p := range []*plugin.Plugin{pAuth, pAuthZ} {
+					for _, pm := range p.Manifest.Prompts {
+						if pm.Type == "secret" && p.Prompts[pm.Key] != "" {
+							secrets = append(secrets, p.Prompts[pm.Key])
+						}
 					}
 				}
-				plugins := []*plugin.Plugin{pPreset, pSvc, pObs, pCust, pOp}
-				if svc == "go-topaz-documents-api" {
-					plugins = append(plugins, mustLoad(t, res, "topaz", plugin.SlotAuthorizer, "", nil))
-				}
-				plan, err := Build(baseSpec, plugins, nil)
+
+				plan, err := Build(baseSpec, []*plugin.Plugin{pAuth, pAuthZ}, nil)
 				if err != nil {
 					t.Fatalf("Build(%s): %v", name, err)
 				}
@@ -199,37 +156,68 @@ func TestCombinatorialInitMatrix(t *testing.T) {
 		}
 	}
 
-	// 3. All built-in recipes expanded end-to-end
-	for _, rec := range []string{"quickstart", "b2b-saas", "enterprise-sso"} {
-		t.Run("recipe/"+rec, func(t *testing.T) {
-			rp := mustLoad(t, res, rec, "", "", nil)
-			var list []*plugin.Plugin
-			for slot, refs := range rp.Manifest.Recipe {
-				for _, ref := range refs {
-					p := mustLoad(t, res, ref, slot, "", nil)
-					p.Prompts = samplePrompts(p)
-					list = append(list, p)
+	// 2. All service templates x observability modes + starter consoles
+	services := []string{
+		"go-fiber-service", "bun-effect-service", "node-fastify-service",
+	}
+	for _, svc := range services {
+		for _, obs := range observabilities {
+			name := "svc/" + svc + "/" + obs
+			t.Run(name, func(t *testing.T) {
+				pSvc := mustLoad(t, res, svc, plugin.SlotService, "api", nil)
+				pObs := mustLoad(t, res, obs, plugin.SlotObservability, "", nil)
+				pObs.Prompts = samplePrompts(pObs)
+				pCust := mustLoad(t, res, "solid-customer-console", plugin.SlotCustomerConsole, "", nil)
+				pOp := mustLoad(t, res, "solid-operator-console", plugin.SlotOperatorConsole, "", nil)
+
+				var secrets []string
+				for _, pm := range pObs.Manifest.Prompts {
+					if pm.Type == "secret" && pObs.Prompts[pm.Key] != "" {
+						secrets = append(secrets, pObs.Prompts[pm.Key])
+					}
 				}
-			}
-			plan, err := Build(baseSpec, list, nil)
+				plan, err := Build(baseSpec, []*plugin.Plugin{pSvc, pObs, pCust, pOp}, nil)
+				if err != nil {
+					t.Fatalf("Build(%s): %v", name, err)
+				}
+				dir := t.TempDir()
+				if _, err := plan.Apply(dir, false); err != nil {
+					t.Fatalf("Apply(%s): %v", name, err)
+				}
+				assertValidAppliedProject(t, dir, secrets)
+			})
+		}
+	}
+
+	// 3. All standalone examples resolved, built, applied, and schema-validated end-to-end
+	for _, exID := range []string{"tasks-saas", "topaz-documents", "enterprise-sso"} {
+		t.Run("example/"+exID, func(t *testing.T) {
+			ex, err := res.ResolveExample(exID)
 			if err != nil {
-				t.Fatalf("Build(recipe %s): %v", rec, err)
+				t.Fatalf("ResolveExample(%s): %v", exID, err)
+			}
+			defer ex.Close()
+			if err := ValidateExampleDir(ex.Dir); err != nil {
+				t.Fatalf("ValidateExampleDir(%s): %v", exID, err)
+			}
+			plan, err := BuildExample(baseSpec, ex.Dir, exID)
+			if err != nil {
+				t.Fatalf("BuildExample(%s): %v", exID, err)
 			}
 			dir := t.TempDir()
 			if _, err := plan.Apply(dir, false); err != nil {
-				t.Fatalf("Apply(recipe %s): %v", rec, err)
+				t.Fatalf("Apply(example %s): %v", exID, err)
 			}
 			assertValidAppliedProject(t, dir, nil)
 		})
 	}
 
-	// 4. Operator off + external operator SSO + operator AuthZEN
+	// 4. Operator off
 	t.Run("operator-off", func(t *testing.T) {
 		noOpSpec := baseSpec
 		noOpSpec.NoOperator = true
 		plan, err := Build(noOpSpec, []*plugin.Plugin{
-			mustLoad(t, res, "saas", plugin.SlotPreset, "", nil),
-			mustLoad(t, res, "go-fiber-tasks-api", plugin.SlotService, "api", nil),
+			mustLoad(t, res, "go-fiber-service", plugin.SlotService, "api", nil),
 		}, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -244,23 +232,11 @@ func TestCombinatorialInitMatrix(t *testing.T) {
 		assertValidAppliedProject(t, dir, nil)
 	})
 
-	// 5. Negative compatibility check: minimal preset lacks kind "project" required by go-fiber-api
-	t.Run("negative/minimal-missing-project-kind", func(t *testing.T) {
-		_, err := Build(baseSpec, []*plugin.Plugin{
-			mustLoad(t, res, "minimal", plugin.SlotPreset, "", nil),
-			mustLoad(t, res, "go-fiber-tasks-api", plugin.SlotService, "api", nil),
-		}, nil)
-		if err == nil || !strings.Contains(err.Error(), `requires kind "project"`) {
-			t.Fatalf("expected missing kind error, got %v", err)
-		}
-	})
-
-	// 6. Negative compatibility check: operator-console requires operator enabled
+	// 5. Negative compatibility check: operator-console requires operator enabled
 	t.Run("negative/operator-console-without-operator", func(t *testing.T) {
 		noOpSpec := baseSpec
 		noOpSpec.NoOperator = true
 		_, err := Build(noOpSpec, []*plugin.Plugin{
-			mustLoad(t, res, "saas", plugin.SlotPreset, "", nil),
 			mustLoad(t, res, "solid-operator-console", plugin.SlotOperatorConsole, "", nil),
 		}, nil)
 		if err == nil || !strings.Contains(err.Error(), "requires the operator module") {
@@ -301,8 +277,7 @@ func TestDay2AddMatrix(t *testing.T) {
 	for _, tc := range addCases {
 		t.Run(tc.name, func(t *testing.T) {
 			initPlan, err := Build(baseSpec, []*plugin.Plugin{
-				mustLoad(t, res, "saas", plugin.SlotPreset, "", nil),
-				mustLoad(t, res, "go-fiber-tasks-api", plugin.SlotService, "api", nil),
+				mustLoad(t, res, "go-fiber-service", plugin.SlotService, "api", nil),
 			}, nil)
 			if err != nil {
 				t.Fatal(err)

@@ -33,14 +33,13 @@ func TestGeneratedProjectsComposeConfig(t *testing.T) {
 		specs []struct{ ref, slot, as string }
 	}{
 		{
-			name: "enterprise-cerbos-keycloak-go-fiber-consoles",
+			name: "cerbos-keycloak-go-fiber-consoles",
 			specs: []struct{ ref, slot, as string }{
-				{"enterprise", plugin.SlotPreset, ""},
 				{"keycloak", plugin.SlotIdP, ""},
 				{"cerbos", plugin.SlotAuthorizer, ""},
 				{"cerbos", plugin.SlotOperatorAuthorizer, ""},
 				{"okta", plugin.SlotOperatorIdP, ""},
-				{"go-fiber-tasks-api", plugin.SlotService, "api"},
+				{"go-fiber-service", plugin.SlotService, "api"},
 				{"go-fiber-service", plugin.SlotService, "orders"},
 				{"solid-customer-console", plugin.SlotCustomerConsole, ""},
 				{"solid-operator-console", plugin.SlotOperatorConsole, ""},
@@ -48,20 +47,18 @@ func TestGeneratedProjectsComposeConfig(t *testing.T) {
 			},
 		},
 		{
-			name: "saas-topaz-bun-effect-local-lgtm",
+			name: "topaz-bun-effect-local-lgtm",
 			specs: []struct{ ref, slot, as string }{
-				{"saas", plugin.SlotPreset, ""},
 				{"topaz", plugin.SlotAuthorizer, ""},
-				{"bun-effect-tasks-api", plugin.SlotService, "api"},
+				{"bun-effect-service", plugin.SlotService, "api"},
 				{"solid-customer-console", plugin.SlotCustomerConsole, ""},
 				{"local-lgtm", plugin.SlotObservability, ""},
 			},
 		},
 		{
-			name: "saas-node-fastify-go-topaz",
+			name: "node-fastify-custom-otlp",
 			specs: []struct{ ref, slot, as string }{
-				{"saas", plugin.SlotPreset, ""},
-				{"node-fastify-tasks-api", plugin.SlotService, "api"},
+				{"node-fastify-service", plugin.SlotService, "api"},
 				{"custom-otlp", plugin.SlotObservability, ""},
 			},
 		},

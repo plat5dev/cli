@@ -13,8 +13,6 @@ type: service
 service_name: billing
 description: Stripe billing slice
 cli: ">=0.18.0"
-requires:
-  kinds: [organization]
 prompts:
   - key: stripe_key
     type: secret

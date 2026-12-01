@@ -48,14 +48,13 @@ func TestMatrixBuildAndValidate(t *testing.T) {
 		Versions:  map[string]string{"plat5": "v0.19.0", "auth": "v0.4.0", "operator": "v0.9.0"},
 	}
 
-	t.Run("enterprise + auth0 + cerbos + go-fiber + okta-op + grafana-cloud + ci + overlays", func(t *testing.T) {
+	t.Run("auth0 + cerbos + go-fiber + consoles + okta-op + grafana-cloud + ci + overlays", func(t *testing.T) {
 		plugins := []*plugin.Plugin{
-			mustLoad(t, res, "enterprise", plugin.SlotPreset, "", nil),
 			mustLoad(t, res, "auth0", plugin.SlotIdP, "", map[string]string{
 				"domain": "acme.us.auth0.com", "audience": "https://api.acme.com", "client_id": "spa123",
 			}),
 			mustLoad(t, res, "cerbos", plugin.SlotAuthorizer, "", nil),
-			mustLoad(t, res, "go-fiber-tasks-api", plugin.SlotService, "api", nil),
+			mustLoad(t, res, "go-fiber-service", plugin.SlotService, "api", nil),
 			mustLoad(t, res, "solid-customer-console", plugin.SlotCustomerConsole, "", nil),
 			mustLoad(t, res, "solid-operator-console", plugin.SlotOperatorConsole, "", nil),
 			mustLoad(t, res, "okta", plugin.SlotOperatorIdP, "", map[string]string{
@@ -130,13 +129,23 @@ func TestMatrixBuildAndValidate(t *testing.T) {
 		if !strings.Contains(ids, "/bindings") || !strings.Contains(ids, "/groups") || strings.Contains(ids, "/permissions") {
 			t.Fatalf("expected hybrid identity routes (bindings+groups, no /permissions):\n%s", ids)
 		}
+		// Verify starter consoles rendered Kinds + ManagesRoles cleanly.
+		treeTS, _ := os.ReadFile(filepath.Join(dir, "customer-console", "src", "api", "tree.ts"))
+		if !strings.Contains(string(treeTS), `export const MANAGES_ROLES = true`) || !strings.Contains(string(treeTS), `"organization"`) || !strings.Contains(string(treeTS), `"project"`) {
+			t.Fatalf("customer-console tree.ts not rendered properly:\n%s", treeTS)
+		}
+		kindsTS, _ := os.ReadFile(filepath.Join(dir, "operator-console", "src", "api", "kinds.ts"))
+		if !strings.Contains(string(kindsTS), `export const MANAGES_ROLES = true`) || !strings.Contains(string(kindsTS), `"organization"`) {
+			t.Fatalf("operator-console kinds.ts not rendered properly:\n%s", kindsTS)
+		}
 	})
 
-	t.Run("saas + topaz + bun-effect adapts permission_separator to underscore", func(t *testing.T) {
+	t.Run("topaz + bun-effect + consoles adapt separator and external authz mode", func(t *testing.T) {
 		plugins := []*plugin.Plugin{
-			mustLoad(t, res, "saas", plugin.SlotPreset, "", nil),
 			mustLoad(t, res, "topaz", plugin.SlotAuthorizer, "", nil),
-			mustLoad(t, res, "bun-effect-tasks-api", plugin.SlotService, "api", nil),
+			mustLoad(t, res, "bun-effect-service", plugin.SlotService, "api", nil),
+			mustLoad(t, res, "solid-customer-console", plugin.SlotCustomerConsole, "", nil),
+			mustLoad(t, res, "solid-operator-console", plugin.SlotOperatorConsole, "", nil),
 		}
 		plan, err := Build(baseSpec, plugins, nil)
 		if err != nil {
@@ -147,12 +156,20 @@ func TestMatrixBuildAndValidate(t *testing.T) {
 			t.Fatal(err)
 		}
 		apiSvc, _ := os.ReadFile(filepath.Join(dir, "services", "api.yml"))
-		if !strings.Contains(string(apiSvc), "project_read") || strings.Contains(string(apiSvc), "project:read") {
+		if !strings.Contains(string(apiSvc), "organization_read") || strings.Contains(string(apiSvc), "organization:read") {
 			t.Fatalf("api.yml should use underscore separator:\n%s", apiSvc)
 		}
 		idSvc, _ := os.ReadFile(filepath.Join(dir, "services", "identity.yml"))
 		if !strings.Contains(string(idSvc), "organization_read") {
 			t.Fatalf("identity.yml should use underscore separator:\n%s", idSvc)
+		}
+		treeTS, _ := os.ReadFile(filepath.Join(dir, "customer-console", "src", "api", "tree.ts"))
+		if !strings.Contains(string(treeTS), `export const MANAGES_ROLES = false`) {
+			t.Fatalf("customer-console tree.ts should reflect MANAGES_ROLES=false in external mode:\n%s", treeTS)
+		}
+		kindsTS, _ := os.ReadFile(filepath.Join(dir, "operator-console", "src", "api", "kinds.ts"))
+		if !strings.Contains(string(kindsTS), `export const MANAGES_ROLES = false`) {
+			t.Fatalf("operator-console kinds.ts should reflect MANAGES_ROLES=false in external mode:\n%s", kindsTS)
 		}
 	})
 }
@@ -164,8 +181,7 @@ func TestDay2AddPreservesCommentsAndMultiService(t *testing.T) {
 		Versions:  map[string]string{"plat5": "v0.19.0", "auth": "v0.4.0", "operator": "v0.9.0"},
 	}
 	initPlan, err := Build(spec, []*plugin.Plugin{
-		mustLoad(t, res, "saas", plugin.SlotPreset, "", nil),
-		mustLoad(t, res, "go-fiber-tasks-api", plugin.SlotService, "api", nil),
+		mustLoad(t, res, "go-fiber-service", plugin.SlotService, "api", nil),
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -206,14 +222,13 @@ func TestDay2AddPreservesCommentsAndMultiService(t *testing.T) {
 	// Day-2 add: adding a duplicate service name ("api") must fail cleanly before writing!
 	existing, _ = LoadExisting(dir)
 	if _, err := Build(spec, []*plugin.Plugin{
-		mustLoad(t, res, "go-fiber-tasks-api", plugin.SlotService, "api", nil),
+		mustLoad(t, res, "go-fiber-service", plugin.SlotService, "api", nil),
 	}, existing); err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("expected duplicate service failure, got %v", err)
 	}
 }
 
 func TestSecurityPathTraversalAndGlobalSecretScan(t *testing.T) {
-	res := siblingResolver(t)
 	baseSpec := Spec{
 		ProjectID: "sec-test",
 		Versions:  map[string]string{"plat5": "v0.19.0", "auth": "v0.4.0", "operator": "v0.9.0"},
@@ -231,7 +246,7 @@ func TestSecurityPathTraversalAndGlobalSecretScan(t *testing.T) {
 		Slot:    plugin.SlotCI,
 		Prompts: map[string]string{},
 	}
-	if _, err := Build(baseSpec, []*plugin.Plugin{mustLoad(t, res, "minimal", plugin.SlotPreset, "", nil), evilTarget}, nil); err == nil || !strings.Contains(err.Error(), "escapes root") {
+	if _, err := Build(baseSpec, []*plugin.Plugin{evilTarget}, nil); err == nil || !strings.Contains(err.Error(), "escapes root") {
 		t.Fatalf("expected target path traversal error, got %v", err)
 	}
 
@@ -248,7 +263,7 @@ func TestSecurityPathTraversalAndGlobalSecretScan(t *testing.T) {
 		ServiceName: "evil",
 		Prompts:     map[string]string{},
 	}
-	if _, err := Build(baseSpec, []*plugin.Plugin{mustLoad(t, res, "minimal", plugin.SlotPreset, "", nil), evilSvc}, nil); err == nil || !strings.Contains(err.Error(), "escapes root") {
+	if _, err := Build(baseSpec, []*plugin.Plugin{evilSvc}, nil); err == nil || !strings.Contains(err.Error(), "escapes root") {
 		t.Fatalf("expected service dest traversal error, got %v", err)
 	}
 
@@ -268,7 +283,7 @@ func TestSecurityPathTraversalAndGlobalSecretScan(t *testing.T) {
 		Slot:    plugin.SlotCI,
 		Prompts: map[string]string{"api_key": "super_secret_token_12345"},
 	}
-	if _, err := Build(baseSpec, []*plugin.Plugin{mustLoad(t, res, "minimal", plugin.SlotPreset, "", nil), leakPlugin}, nil); err == nil || !strings.Contains(err.Error(), "secret prompt value must not be written into leak.yml") {
+	if _, err := Build(baseSpec, []*plugin.Plugin{leakPlugin}, nil); err == nil || !strings.Contains(err.Error(), "secret prompt value must not be written into leak.yml") {
 		t.Fatalf("expected secret leak rejection for leak.yml, got %v", err)
 	}
 }
@@ -286,7 +301,7 @@ func TestRegistryPluginWiringFixes(t *testing.T) {
 		"header_name":  "x-honeycomb-team",
 		"header_value": "hcaik_secret_999",
 	})
-	plan, err := Build(baseSpec, []*plugin.Plugin{mustLoad(t, res, "saas", plugin.SlotPreset, "", nil), otlpWithHdr}, nil)
+	plan, err := Build(baseSpec, []*plugin.Plugin{otlpWithHdr}, nil)
 	if err != nil {
 		t.Fatalf("custom-otlp with header: %v", err)
 	}
@@ -302,7 +317,7 @@ func TestRegistryPluginWiringFixes(t *testing.T) {
 		"separator": "_",
 		"token":     "pdp_secret_token_42",
 	})
-	plan2, err := Build(baseSpec, []*plugin.Plugin{mustLoad(t, res, "saas", plugin.SlotPreset, "", nil), azWithTok}, nil)
+	plan2, err := Build(baseSpec, []*plugin.Plugin{azWithTok}, nil)
 	if err != nil {
 		t.Fatalf("custom-authzen with token: %v", err)
 	}
@@ -323,7 +338,7 @@ func TestRegistryPluginWiringFixes(t *testing.T) {
 		"url":       "https://pdp.example.com",
 		"separator": ":",
 	})
-	plan3, err := Build(baseSpec, []*plugin.Plugin{mustLoad(t, res, "saas", plugin.SlotPreset, "", nil), azNoTok}, nil)
+	plan3, err := Build(baseSpec, []*plugin.Plugin{azNoTok}, nil)
 	if err != nil {
 		t.Fatalf("custom-authzen without token: %v", err)
 	}
@@ -335,7 +350,7 @@ func TestRegistryPluginWiringFixes(t *testing.T) {
 	gh := mustLoad(t, res, "github-actions", plugin.SlotCI, "", map[string]string{
 		"control_plane_url": "https://cp.acme.com",
 	})
-	plan4, err := Build(baseSpec, []*plugin.Plugin{mustLoad(t, res, "saas", plugin.SlotPreset, "", nil), gh}, nil)
+	plan4, err := Build(baseSpec, []*plugin.Plugin{gh}, nil)
 	if err != nil {
 		t.Fatalf("github-actions: %v", err)
 	}
@@ -344,42 +359,20 @@ func TestRegistryPluginWiringFixes(t *testing.T) {
 		t.Fatalf("github-actions workflow should include control_plane_url:\n%s", wf)
 	}
 
-	// 4. go-topaz-documents-api requires the topaz authorizer plugin and composes with it cleanly.
-	_, err = Build(baseSpec, []*plugin.Plugin{
-		mustLoad(t, res, "saas", plugin.SlotPreset, "", nil),
-		mustLoad(t, res, "go-topaz-documents-api", plugin.SlotService, "api", nil),
-	}, nil)
-	if err == nil || !strings.Contains(err.Error(), `requires authorizer "topaz"`) {
-		t.Fatalf("expected requires authorizer topaz error, got %v", err)
-	}
-	if _, err := Build(baseSpec, []*plugin.Plugin{
-		mustLoad(t, res, "saas", plugin.SlotPreset, "", nil),
-		mustLoad(t, res, "topaz", plugin.SlotAuthorizer, "", nil),
-		mustLoad(t, res, "go-topaz-documents-api", plugin.SlotService, "api", nil),
-	}, nil); err != nil {
-		t.Fatalf("go-topaz-documents-api with topaz authorizer: %v", err)
-	}
-
-	// 5. Bare service starters mount cleanly at /<ServiceName> alongside a tasks API,
-	// whereas adding a second tasks API fails offline route collision validation.
+	// 4. Bare service starters mount cleanly at /<ServiceName> for multiple independent services.
 	plan5, err := Build(baseSpec, []*plugin.Plugin{
-		mustLoad(t, res, "saas", plugin.SlotPreset, "", nil),
-		mustLoad(t, res, "go-fiber-tasks-api", plugin.SlotService, "api", nil),
 		mustLoad(t, res, "go-fiber-service", plugin.SlotService, "orders", nil),
 		mustLoad(t, res, "bun-effect-service", plugin.SlotService, "billing", nil),
+		mustLoad(t, res, "node-fastify-service", plugin.SlotService, "notify", nil),
 	}, nil)
 	if err != nil {
-		t.Fatalf("tasks api + bare services: %v", err)
+		t.Fatalf("multi bare services: %v", err)
 	}
 	if ordersYML := string(findOp(t, plan5, "services/orders.yml").Data); !strings.Contains(ordersYML, "path: /orders") {
 		t.Fatalf("orders service should mount /orders:\n%s", ordersYML)
 	}
-	if _, err := Build(baseSpec, []*plugin.Plugin{
-		mustLoad(t, res, "saas", plugin.SlotPreset, "", nil),
-		mustLoad(t, res, "go-fiber-tasks-api", plugin.SlotService, "api", nil),
-		mustLoad(t, res, "bun-effect-tasks-api", plugin.SlotService, "tasks2", nil),
-	}, nil); err == nil || !strings.Contains(err.Error(), "collides with") {
-		t.Fatalf("expected route collision between two tasks APIs, got %v", err)
+	if billingYML := string(findOp(t, plan5, "services/billing.yml").Data); !strings.Contains(billingYML, "path: /billing") {
+		t.Fatalf("billing service should mount /billing:\n%s", billingYML)
 	}
 }
 

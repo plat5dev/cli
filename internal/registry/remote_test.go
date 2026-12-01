@@ -257,8 +257,8 @@ func TestArchiveTarballCacheReuseETagAndClearOnUpdate(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 
 	tarBytes, _ := makeTarGz(t, map[string]string{
-		"repo-master/preset/a/plat5.plugin.yml": "schema: 1\nname: a\ntype: preset\ndescription: A\n",
-		"repo-master/preset/b/plat5.plugin.yml": "schema: 1\nname: b\ntype: preset\ndescription: B\n",
+		"repo-master/ci/a/plat5.plugin.yml": "schema: 1\nname: a\ntype: ci\ndescription: A\n",
+		"repo-master/ci/b/plat5.plugin.yml": "schema: 1\nname: b\ntype: ci\ndescription: B\n",
 	})
 
 	archiveHits := 0
@@ -286,7 +286,7 @@ func TestArchiveTarballCacheReuseETagAndClearOnUpdate(t *testing.T) {
 
 	res1 := &Resolver{GitHubBase: "https://gh.test", HTTPClient: client, CLIVersion: "0.19.0"}
 	// First resolve downloads master.tar.gz once.
-	p1, err := res1.Resolve("plat5dev/registry//preset/a@master")
+	p1, err := res1.Resolve("plat5dev/registry//ci/a@master")
 	if err != nil {
 		t.Fatalf("first resolve: %v", err)
 	}
@@ -297,7 +297,7 @@ func TestArchiveTarballCacheReuseETagAndClearOnUpdate(t *testing.T) {
 
 	// Second resolve (different subdir, fresh Resolver simulating back-to-back init --dry-run + init) hits local cache!
 	res2 := &Resolver{GitHubBase: "https://gh.test", HTTPClient: client, CLIVersion: "0.19.0"}
-	p2, err := res2.Resolve("plat5dev/registry//preset/b@master")
+	p2, err := res2.Resolve("plat5dev/registry//ci/b@master")
 	if err != nil {
 		t.Fatalf("second resolve: %v", err)
 	}
@@ -324,7 +324,7 @@ func TestArchiveTarballCacheReuseETagAndClearOnUpdate(t *testing.T) {
 		}
 	}
 	returnNotModified = true
-	p3, err := res2.Resolve("plat5dev/registry//preset/a@master")
+	p3, err := res2.Resolve("plat5dev/registry//ci/a@master")
 	if err != nil {
 		t.Fatalf("revalidated resolve: %v", err)
 	}
@@ -338,7 +338,7 @@ func TestArchiveTarballCacheReuseETagAndClearOnUpdate(t *testing.T) {
 	if err := res2.Update(""); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
-	p4, err := res2.Resolve("plat5dev/registry//preset/a@master")
+	p4, err := res2.Resolve("plat5dev/registry//ci/a@master")
 	if err != nil {
 		t.Fatalf("post-update resolve: %v", err)
 	}

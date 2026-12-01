@@ -18,7 +18,6 @@ type stepID int
 const (
 	stepProject stepID = iota
 	stepMode
-	stepPreset
 	stepAuth
 	stepAuthZ
 	stepServices
@@ -64,8 +63,7 @@ type Model struct {
 	// Accumulated selections.
 	dir             string
 	customMode      bool
-	recipe          string
-	preset          string
+	example         string
 	auth            string
 	authz           string
 	services        []string
@@ -128,7 +126,6 @@ func NewModel(cat *Catalog, opts Options) Model {
 		dirInput:        ti,
 		filterIn:        fi,
 		dir:             opts.Dir,
-		preset:          firstID(plugin.TypePreset, ""),
 		auth:            firstID(plugin.TypeIdP, ""),
 		authz:           firstID(plugin.TypeAuthorizer, ""),
 		services:        defaultServices,
@@ -170,12 +167,10 @@ func (m *Model) enterStep(next stepID, pushHistory bool) {
 	case stepMode:
 		m.dirInput.Blur()
 		if m.customMode {
-			m.selectCursor("custom")
-		} else if m.recipe != "" {
-			m.selectCursor(m.recipe)
+			m.selectCursor("new")
+		} else if m.example != "" {
+			m.selectCursor(m.example)
 		}
-	case stepPreset:
-		m.selectCursor(m.preset)
 	case stepAuth:
 		m.selectCursor(m.auth)
 	case stepAuthZ:
@@ -247,15 +242,13 @@ func (m Model) choicesFor(s stepID) []choice {
 
 	switch s {
 	case stepMode:
-		out := fromCat(plugin.TypeRecipe)
-		out = append(out, choice{
-			ID:          "custom",
-			Label:       "Custom setup",
-			Description: "Choose every layer step-by-step (hierarchy, IdP, AuthZ, services, operator, observability, CI)",
-		})
+		out := []choice{{
+			ID:          "new",
+			Label:       "New project",
+			Description: "Choose integrations (IdP, Authorizer, Observability, CI) and starter templates",
+		}}
+		out = append(out, fromCat(plugin.TypeExample)...)
 		return out
-	case stepPreset:
-		return fromCat(plugin.TypePreset)
 	case stepAuth:
 		out := fromCat(plugin.TypeIdP)
 		out = append(out, choice{ID: "none", Label: "none", Description: "No local Auth (configure idp: in plat5.local.yml yourself)"})
@@ -445,18 +438,15 @@ func (m Model) advance(visible []choice) (tea.Model, tea.Cmd) {
 		picked := visible[m.cursor].ID
 		switch m.step {
 		case stepMode:
-			if picked == "custom" {
+			if picked == "new" {
 				m.customMode = true
-				m.recipe = ""
-				m.enterStep(stepPreset, true)
+				m.example = ""
+				m.enterStep(stepAuth, true)
 			} else {
 				m.customMode = false
-				m.recipe = picked
+				m.example = picked
 				m.enterStep(stepConfirm, true)
 			}
-		case stepPreset:
-			m.preset = picked
-			m.enterStep(stepAuth, true)
 		case stepAuth:
 			m.auth = picked
 			m.enterStep(stepAuthZ, true)
@@ -543,15 +533,14 @@ func (m Model) Result() Result {
 	if dir == "" {
 		dir = "my-app"
 	}
-	if !m.customMode && m.recipe != "" {
+	if !m.customMode && m.example != "" {
 		return Result{
-			Dir:    dir,
-			Recipe: m.recipe,
-			Slots:  map[string][]string{},
+			Dir:     dir,
+			Example: m.example,
+			Slots:   map[string][]string{},
 		}
 	}
 	slots := map[string][]string{
-		plugin.SlotPreset:     {m.preset},
 		plugin.SlotIdP:        {m.auth},
 		plugin.SlotAuthorizer: {m.authz},
 	}
@@ -690,9 +679,8 @@ func (m Model) renderStepRail() string {
 	if m.opts.Dir == "" {
 		steps = append([]railStep{{stepProject, "Project"}}, steps...)
 	}
-	if m.customMode || m.step > stepMode && m.recipe == "" {
+	if m.customMode || m.step > stepMode && m.example == "" {
 		steps = append(steps,
-			railStep{stepPreset, "Hierarchy"},
 			railStep{stepAuth, "Auth"},
 			railStep{stepAuthZ, "AuthZ"},
 			railStep{stepServices, "Services"},
@@ -730,11 +718,10 @@ func (m Model) renderSummary() string {
 		dir = strings.TrimSpace(m.dirInput.Value())
 	}
 	row("Project", config.SanitizeProjectID(filepath.Base(dir)))
-	if !m.customMode && m.recipe != "" {
-		row("Recipe", m.recipe)
+	if !m.customMode && m.example != "" {
+		row("Example", m.example)
 		return b.String()
 	}
-	row("Hierarchy", m.preset)
 	row("Auth", m.auth)
 	row("AuthZ", m.authz)
 	if len(m.services) == 0 {
@@ -780,9 +767,7 @@ func (m Model) stepTitle() string {
 	case stepProject:
 		return "Project directory"
 	case stepMode:
-		return "Choose a quickstart recipe or customize every layer"
-	case stepPreset:
-		return "Hierarchy & access preset"
+		return "Start a new project or copy a standalone example"
 	case stepAuth:
 		return "Customer authentication (IdP)"
 	case stepAuthZ:

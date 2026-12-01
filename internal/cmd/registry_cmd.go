@@ -200,7 +200,7 @@ func newRegistrySearchCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&filterType, "type", "", "Filter by plugin type (preset, idp, authorizer, service, customer-console, operator-console, observability, ci, deploy, recipe)")
+	cmd.Flags().StringVar(&filterType, "type", "", "Filter by entry type (idp, authorizer, observability, ci, deploy, service, customer-console, operator-console, example)")
 	cmd.Flags().StringVar(&sourcesDir, "sources", "", "Resolve first-party repos from local checkouts in this directory")
 	cmd.Flags().StringVar(&regSrc, "registry", "", "Override the default registry source")
 	return cmd
@@ -240,8 +240,9 @@ func newRegistryValidateCmd() *cobra.Command {
 }
 
 // validateRegistrySampleAssemblies test-assembles every inline plugin in dir
-// against a baseline preset through blueprint.Build (running plat5yml schema
-// validation and config.Parse in memory).
+// against the built-in default plat5.yml through blueprint.Build (running
+// plat5yml schema validation and config.Parse in memory) and validates any
+// inline example directories.
 func validateRegistrySampleAssemblies(dir string) (int, []string) {
 	data, err := os.ReadFile(filepath.Join(dir, registry.IndexFileName))
 	if err != nil {
@@ -251,39 +252,6 @@ func validateRegistrySampleAssemblies(dir string) (int, []string) {
 	if err != nil {
 		return 0, nil
 	}
-	// Find a baseline saas/minimal preset inside this registry if present, else synthesize one.
-	var basePreset *plugin.Plugin
-	for _, want := range []string{"saas", "minimal"} {
-		for _, e := range idx.Entries {
-			if e.Type == plugin.TypePreset && e.ID == want && len(e.Versions) > 0 && e.Versions[0].Path != "" {
-				if p, err := plugin.LoadDir(filepath.Join(dir, filepath.FromSlash(e.Versions[0].Path))); err == nil {
-					basePreset = p
-					break
-				}
-			}
-		}
-		if basePreset != nil {
-			break
-		}
-	}
-	if basePreset == nil {
-		basePreset = &plugin.Plugin{
-			Manifest: plugin.Manifest{
-				Schema: 1, Name: "saas", Type: plugin.TypePreset, Description: "baseline",
-				Fragments: plugin.Fragments{Plat5: map[string]any{
-					"kinds": map[string]any{
-						"organization": map[string]any{"path": "/orgs/{organization}", "list_permission": "[[.Perm \"organization\" \"read\"]]"},
-						"project":      map[string]any{"parent": "organization", "path": "/projects/{project}", "list_permission": "[[.Perm \"project\" \"read\"]]"},
-					},
-					"roles": map[string]any{
-						"admin": map[string]any{"permissions": []any{"*"}, "bindable_at": []any{"organization", "project"}},
-					},
-					"creator_role": "admin",
-				}},
-			},
-			Slot: plugin.SlotPreset,
-		}
-	}
 
 	spec := blueprint.Spec{
 		ProjectID: "validate-check",
@@ -292,19 +260,23 @@ func validateRegistrySampleAssemblies(dir string) (int, []string) {
 	var problems []string
 	count := 0
 	for _, e := range idx.Entries {
-		if e.Type == plugin.TypeRecipe || len(e.Versions) == 0 || e.Versions[0].Path == "" {
+		if len(e.Versions) == 0 || e.Versions[0].Path == "" {
 			continue
 		}
-		p, err := plugin.LoadDir(filepath.Join(dir, filepath.FromSlash(e.Versions[0].Path)))
+		target := filepath.Join(dir, filepath.FromSlash(e.Versions[0].Path))
+		if e.Type == plugin.TypeExample {
+			if err := blueprint.ValidateExampleDir(target); err != nil {
+				problems = append(problems, fmt.Sprintf("example %s: %v", e.ID, err))
+			}
+			count++
+			continue
+		}
+		p, err := plugin.LoadDir(target)
 		if err != nil {
 			continue
 		}
 		fillDummyPrompts(p)
-		list := []*plugin.Plugin{p}
-		if p.Manifest.Type != plugin.TypePreset {
-			list = []*plugin.Plugin{basePreset, p}
-		}
-		if _, err := blueprint.Build(spec, list, nil); err != nil {
+		if _, err := blueprint.Build(spec, []*plugin.Plugin{p}, nil); err != nil {
 			problems = append(problems, fmt.Sprintf("sample assembly %s (%s): %v", e.ID, e.Type, err))
 		}
 		count++

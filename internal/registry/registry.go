@@ -545,6 +545,251 @@ func matchesQuery(e Entry, q string) bool {
 	return false
 }
 
+// Example is a resolved standalone runnable Plat5 project directory.
+type Example struct {
+	ID      string
+	Dir     string
+	Origin  string
+	cleanup func()
+}
+
+// Close removes any temporary directory associated with a downloaded example.
+func (e *Example) Close() {
+	if e != nil && e.cleanup != nil {
+		e.cleanup()
+		e.cleanup = nil
+	}
+}
+
+// ResolveExample loads a standalone example project directory by registry ID,
+// reg/id[@ver], owner/repo[//subdir][@ref], .tar.gz URL, or local directory path.
+func (r *Resolver) ResolveExample(ref string) (*Example, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return nil, fmt.Errorf("empty example reference")
+	}
+	dir, origin, id, cleanup, err := r.resolveDirectory(ref, plugin.TypeExample)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(filepath.Join(dir, config.ConfigFileName)); err != nil {
+		if cleanup != nil {
+			cleanup()
+		}
+		return nil, fmt.Errorf("example %s (%s): missing %s", ref, origin, config.ConfigFileName)
+	}
+	return &Example{ID: id, Dir: dir, Origin: origin, cleanup: cleanup}, nil
+}
+
+func (r *Resolver) resolveDirectory(ref, wantType string) (dir, origin, id string, cleanup func(), err error) {
+	// 1. Explicit local path.
+	if strings.HasPrefix(ref, ".") || strings.HasPrefix(ref, "/") || strings.HasPrefix(ref, "~/") {
+		p := expandHome(ref)
+		fi, err := os.Stat(p)
+		if err != nil || !fi.IsDir() {
+			return "", "", "", nil, fmt.Errorf("no directory at %s", p)
+		}
+		return p, p, filepath.Base(p), nil, nil
+	}
+
+	// 2. Git URL.
+	if IsGitSource(ref) {
+		p, err := r.fetchGitDir(ref)
+		if err != nil {
+			return "", "", "", nil, err
+		}
+		return p.dir, p.origin, filepath.Base(p.dir), p.cleanup, nil
+	}
+
+	// 3. Direct archive URL.
+	if strings.HasPrefix(ref, "https://") || strings.HasPrefix(ref, "http://") {
+		d, clean, err := r.fetchArchiveDir(ref, ref, "", "")
+		if err != nil {
+			return "", "", "", nil, err
+		}
+		return d, ref, filepath.Base(d), clean, nil
+	}
+
+	// 4. Monorepo subpath (owner/repo//subdir[@ref]).
+	if strings.Contains(ref, "//") {
+		d, orig, clean, err := r.resolveSourceDir(ref, "")
+		if err != nil {
+			return "", "", "", nil, err
+		}
+		return d, orig, filepath.Base(d), clean, nil
+	}
+
+	// 5. Bare ID or reg/id[@ver] in registries.
+	idPart, pinnedVer, hasPin := strings.Cut(ref, "@")
+	if regName, entryID, hasSlash := strings.Cut(idPart, "/"); hasSlash {
+		if refs, err := r.ListRegistries(); err == nil {
+			for _, regRef := range refs {
+				if regRef.Name == regName {
+					lr, err := r.loadOneRegistry(regRef, false)
+					if err != nil {
+						return "", "", "", nil, fmt.Errorf("registry %s (%s): %w", regRef.Name, regRef.Source, err)
+					}
+					return r.resolveDirFromRegistry(lr, entryID, pinnedVer, hasPin, wantType)
+				}
+			}
+		}
+		d, orig, clean, err := r.resolveSourceDir(ref, "")
+		if err != nil {
+			return "", "", "", nil, err
+		}
+		return d, orig, filepath.Base(d), clean, nil
+	}
+
+	regs, err := r.loadRegistries()
+	if err != nil {
+		return "", "", "", nil, err
+	}
+	var matches []loadedRegistry
+	for _, lr := range regs {
+		for _, e := range lr.Index.Entries {
+			if e.ID == idPart {
+				if lr.Ref.Default || lr.Ref.Name == DefaultRegistryName {
+					return r.resolveDirFromRegistry(lr, idPart, pinnedVer, hasPin, wantType)
+				}
+				matches = append(matches, lr)
+			}
+		}
+	}
+	if len(matches) == 1 {
+		return r.resolveDirFromRegistry(matches[0], idPart, pinnedVer, hasPin, wantType)
+	}
+	if len(matches) > 1 {
+		var names []string
+		for _, m := range matches {
+			names = append(names, m.Ref.Name+"/"+idPart)
+		}
+		return "", "", "", nil, fmt.Errorf("ambiguous %s %q (matches %s); qualify with <registry>/<id>", wantType, idPart, strings.Join(names, ", "))
+	}
+	return "", "", "", nil, fmt.Errorf("unknown %s %q (run `plat5 registry search --type %s` to list available entries)", wantType, ref, wantType)
+}
+
+func (r *Resolver) resolveDirFromRegistry(lr loadedRegistry, entryID, pinnedVer string, hasPin bool, wantType string) (string, string, string, func(), error) {
+	var entry *Entry
+	for i := range lr.Index.Entries {
+		if lr.Index.Entries[i].ID == entryID {
+			entry = &lr.Index.Entries[i]
+			break
+		}
+	}
+	if entry == nil {
+		return "", "", "", nil, fmt.Errorf("%q not found in registry %s", entryID, lr.Ref.Name)
+	}
+	if wantType != "" && entry.Type != wantType {
+		return "", "", "", nil, fmt.Errorf("%s/%s is type %q, want %q", lr.Ref.Name, entryID, entry.Type, wantType)
+	}
+	var chosen *Version
+	if hasPin {
+		for i := range entry.Versions {
+			if entry.Versions[i].Version == pinnedVer {
+				chosen = &entry.Versions[i]
+				break
+			}
+		}
+		if chosen == nil {
+			return "", "", "", nil, fmt.Errorf("%s/%s@%s: version not found", lr.Ref.Name, entryID, pinnedVer)
+		}
+		if !matchesCLIConstraint(r.cliVersion(), chosen.CLI) {
+			return "", "", "", nil, fmt.Errorf("%s@%s requires plat5 CLI %s (running %s; upgrade: %s)", entryID, chosen.Version, chosen.CLI, r.cliVersion(), config.UpgradeHint)
+		}
+	} else {
+		chosen = selectCompatibleVersion(entry.Versions, r.cliVersion())
+		if chosen == nil {
+			return "", "", "", nil, fmt.Errorf("%s requires a newer plat5 CLI (latest requires %s; running %s; upgrade: %s)", entryID, entry.Versions[0].CLI, r.cliVersion(), config.UpgradeHint)
+		}
+	}
+	if chosen.Path != "" {
+		if lr.LocalDir != "" {
+			dir := filepath.Join(lr.LocalDir, filepath.FromSlash(chosen.Path))
+			return dir, fmt.Sprintf("%s/%s@%s (%s)", lr.Ref.Name, entryID, chosen.Version, dir), entryID, nil, nil
+		}
+		repo, _, ref := splitRepoSubdirRef(lr.Ref.Source)
+		src := repo + "//" + chosen.Path
+		if ref != "" {
+			src += "@" + ref
+		}
+		d, _, clean, err := r.resolveSourceDir(src, chosen.SHA256)
+		if err != nil {
+			return "", "", "", nil, err
+		}
+		return d, fmt.Sprintf("%s/%s@%s (%s)", lr.Ref.Name, entryID, chosen.Version, src), entryID, clean, nil
+	}
+	d, _, clean, err := r.resolveSourceDir(chosen.Source, chosen.SHA256)
+	if err != nil {
+		return "", "", "", nil, err
+	}
+	return d, fmt.Sprintf("%s/%s@%s (%s)", lr.Ref.Name, entryID, chosen.Version, chosen.Source), entryID, clean, nil
+}
+
+func (r *Resolver) resolveSourceDir(src, wantSHA256 string) (string, string, func(), error) {
+	if IsGitSource(src) {
+		p, err := r.fetchGitDir(src)
+		if err != nil {
+			return "", "", nil, err
+		}
+		return p.dir, p.origin, p.cleanup, nil
+	}
+	if strings.HasPrefix(src, "https://") || strings.HasPrefix(src, "http://") {
+		d, clean, err := r.fetchArchiveDir(src, src, "", wantSHA256)
+		return d, src, clean, err
+	}
+	repo, subdir, ref := splitRepoSubdirRef(src)
+	if !ownerRepoRE.MatchString(repo) {
+		return "", "", nil, fmt.Errorf("invalid source %q", src)
+	}
+	if localRepo := r.localCheckout(repo); localRepo != "" {
+		dir := localRepo
+		if subdir != "" {
+			dir = filepath.Join(localRepo, filepath.FromSlash(subdir))
+		}
+		return dir, dir, nil, nil
+	}
+	if ref == "" {
+		ref = r.defaultRef()
+	}
+	archiveURL := fmt.Sprintf("%s/%s/archive/%s.tar.gz", r.githubBase(), repo, ref)
+	display := repo
+	if subdir != "" {
+		display += "//" + subdir
+	}
+	display += "@" + ref
+	d, clean, err := r.fetchArchiveDir(display, archiveURL, subdir, wantSHA256)
+	return d, display, clean, err
+}
+
+func (r *Resolver) fetchArchiveDir(display, archiveURL, subdir, wantSHA256 string) (string, func(), error) {
+	body, err := r.fetchCachedArchive(display, archiveURL, wantSHA256)
+	if err != nil {
+		return "", nil, err
+	}
+	tmp, err := os.MkdirTemp("", "plat5-pkg-*")
+	if err != nil {
+		return "", nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(tmp) }
+	if err := extractTarGz(bytes.NewReader(body), tmp); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("extract %s: %w", display, err)
+	}
+	root := tmp
+	if entries, err := os.ReadDir(tmp); err == nil && len(entries) == 1 && entries[0].IsDir() {
+		root = filepath.Join(tmp, entries[0].Name())
+	}
+	if subdir != "" {
+		clean := filepath.Clean(subdir)
+		if filepath.IsAbs(clean) || strings.HasPrefix(clean, "..") {
+			cleanup()
+			return "", nil, fmt.Errorf("%s: invalid subdir %q", display, subdir)
+		}
+		root = filepath.Join(root, clean)
+	}
+	return root, cleanup, nil
+}
+
 // Resolve loads a plugin by registry ID, reg/id[@ver], owner/repo[//subdir][@ref],
 // .tar.gz URL, or local directory path.
 func (r *Resolver) Resolve(ref string) (*plugin.Plugin, error) {
@@ -631,6 +876,9 @@ func (r *Resolver) resolveFromRegistry(lr loadedRegistry, entryID, pinnedVer str
 	}
 	if entry == nil {
 		return nil, fmt.Errorf("plugin %q not found in registry %s", entryID, lr.Ref.Name)
+	}
+	if entry.Type == plugin.TypeExample {
+		return nil, fmt.Errorf("%s is a standalone example; run: plat5 init <dir> --example %s", entryID, entryID)
 	}
 
 	var chosen *Version
@@ -903,6 +1151,12 @@ func ValidateDir(dir string) ([]string, error) {
 				continue
 			}
 			pDir := filepath.Join(dir, filepath.FromSlash(v.Path))
+			if e.Type == plugin.TypeExample {
+				if _, err := os.Stat(filepath.Join(pDir, config.ConfigFileName)); err != nil {
+					problems = append(problems, fmt.Sprintf("%s@%s (%s): missing %s", e.ID, v.Version, v.Path, config.ConfigFileName))
+				}
+				continue
+			}
 			p, err := plugin.LoadDir(pDir)
 			if err != nil {
 				problems = append(problems, fmt.Sprintf("%s@%s (%s): %v", e.ID, v.Version, v.Path, err))

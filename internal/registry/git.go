@@ -181,9 +181,15 @@ func (r *Resolver) syncGitRegistry(name, source string, forceRefresh bool) (stri
 	return resolveSubdir(repoDir, subdir)
 }
 
-func (r *Resolver) fetchGitPlugin(raw string) (*plugin.Plugin, error) {
+type fetchedDir struct {
+	dir     string
+	origin  string
+	cleanup func()
+}
+
+func (r *Resolver) fetchGitDir(raw string) (*fetchedDir, error) {
 	gitURL, subdir, ref := splitGitSource(raw)
-	tmp, err := os.MkdirTemp("", "plat5-plugin-*")
+	tmp, err := os.MkdirTemp("", "plat5-pkg-*")
 	if err != nil {
 		return nil, err
 	}
@@ -199,13 +205,21 @@ func (r *Resolver) fetchGitPlugin(raw string) (*plugin.Plugin, error) {
 		cleanup()
 		return nil, fmt.Errorf("%s: %w", raw, err)
 	}
-	p, err := plugin.LoadDir(root)
+	return &fetchedDir{dir: root, origin: raw, cleanup: cleanup}, nil
+}
+
+func (r *Resolver) fetchGitPlugin(raw string) (*plugin.Plugin, error) {
+	fd, err := r.fetchGitDir(raw)
 	if err != nil {
-		cleanup()
+		return nil, err
+	}
+	p, err := plugin.LoadDir(fd.dir)
+	if err != nil {
+		fd.cleanup()
 		return nil, fmt.Errorf("%s: %w", raw, err)
 	}
-	p.Origin = raw
-	p.SetCleanup(cleanup)
+	p.Origin = fd.origin
+	p.SetCleanup(fd.cleanup)
 	return p, nil
 }
 

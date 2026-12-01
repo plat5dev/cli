@@ -62,23 +62,30 @@ func TestComposableCLIBlackBox(t *testing.T) {
 		t.Fatalf("registry search: %v\n%s", err, out)
 	}
 
-	// 3. `plat5 init --dry-run` writes zero files.
+	// 3. `plat5 init --example tasks-saas --dry-run` writes zero files, and real `--example` validates cleanly.
 	dryDir := filepath.Join(t.TempDir(), "dry-proj")
-	out, err = runCLI(absRoot, "init", dryDir, "--sources", absRoot, "--recipe", "b2b-saas", "--dry-run", "-y")
+	out, err = runCLI(absRoot, "init", dryDir, "--sources", absRoot, "--example", "tasks-saas", "--dry-run", "-y")
 	if err != nil || !strings.Contains(out, "plat5.yml") {
-		t.Fatalf("init --dry-run: %v\n%s", err, out)
+		t.Fatalf("init --example --dry-run: %v\n%s", err, out)
 	}
 	if _, err := os.Stat(dryDir); !os.IsNotExist(err) {
 		t.Fatalf("init --dry-run created directory %s", dryDir)
+	}
+	exDir := filepath.Join(t.TempDir(), "ex-tasks")
+	if out, err := runCLI(absRoot, "init", exDir, "--sources", absRoot, "--example", "tasks-saas", "-y"); err != nil {
+		t.Fatalf("init --example tasks-saas: %v\n%s", err, out)
+	}
+	if vOut, err := runCLI(exDir, "validate"); err != nil {
+		t.Fatalf("validate example tasks-saas: %v\n%s", err, vOut)
 	}
 
 	// 4. Real `plat5 init` + `plat5 validate` + `Reproduce this setup:` round-trip!
 	projA := filepath.Join(t.TempDir(), "proj-a")
 	out, err = runCLI(absRoot, "init", projA, "--sources", absRoot,
-		"--preset", "enterprise",
 		"--idp", "auth0", "--set", "auth0.domain=acme.us.auth0.com", "--set", "auth0.audience=https://api.acme.com",
 		"--authorizer", "cerbos",
-		"--service", "go-fiber-tasks-api",
+		"--service", "go-fiber-service:api",
+		"--customer-console", "solid-customer-console",
 		"--ci", "github-actions",
 		"-y",
 	)

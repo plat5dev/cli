@@ -1,6 +1,6 @@
 # Plugin manifest (`plat5.plugin.yml`)
 
-Every plugin—whether an application service / DDD slice, console, IdP recipe, AuthZEN authorizer, observability backend, preset, CI workflow pack, or deployment bundle—is a directory with a `plat5.plugin.yml` manifest at its root.
+Every integration (`idp`, `authorizer`, `observability`, `ci`, `deploy`) and starter template (`service`, `customer-console`, `operator-console`) is a directory with a `plat5.plugin.yml` manifest at its root. Standalone runnable examples (`type: example` in `registry.yml`) are plain Plat5 project directories and do not need a `plat5.plugin.yml`.
 
 Unknown keys are errors (strict YAML decoding).
 
@@ -89,7 +89,7 @@ next:
 |-------|----------|------|
 | `schema` | yes | Must be `1`. |
 | `name` | yes | `[a-z][a-z0-9-]*`, max 64 chars. |
-| `type` | yes | One of `preset`, `idp`, `authorizer`, `service`, `customer-console`, `operator-console`, `observability`, `ci`, `deploy`, `recipe`. |
+| `type` | yes | One of `idp`, `authorizer`, `service`, `customer-console`, `operator-console`, `observability`, `ci`, `deploy`. |
 | `description` | yes | Short one-line summary shown in the wizard and `plat5 registry search`. |
 | `cli` | no | Minimum CLI semver floor (`">=X.Y.Z"`). Checked before loading; same format as `plat5.local.yml`'s `cli:`. |
 | `service_name` | no | For `type: service`: default Plat5 service name (`[a-z][a-z0-9-]*`, default: `name`). Overridable by the user via `--as <name>`. Exposed as `[[.ServiceName]]`. |
@@ -103,23 +103,20 @@ next:
 | `exclude` | no | Relative paths or globs excluded when copying files into `target`. |
 | `fragments` | no | Structured patches merged into project root files. |
 | `app` | no | `compose` (relative to `target`) and `web` (browser origin, required for console types). |
-| `next` | no | Human-readable follow-up hints printed in `README.md` and command output. |
-| `recipe` | only for `type: recipe` | Map of slot name → plugin reference (or list of references for `0..N` slots like `service`, `ci`, `deploy`). |
+| `next` | no | Human-readable follow-up hints printed in command output. |
 
 ## Plugin types and defaults
 
 | `type` | Slot(s) | Cardinality | Default `target` | Notes |
 |--------|---------|-------------|------------------|-------|
-| `preset` | `preset` | 0..1 | *(no files copied)* | Contributes base `plat5.yml` (`kinds`, `roles`, `rate_limits`) and `plat5.local.yml` overrides |
 | `idp` | `idp`, `operator-idp` | 0..1 per slot | `idp` | Customer or operator authentication |
 | `authorizer` | `authorizer`, `operator-authorizer` | 0..1 per slot | `authorizer` | Built-in RBAC or external AuthZEN 1.0 PDP |
 | `service` | `service` | **0..N** | `[[.ServiceName]]` | Application API or plug-and-play DDD slice (`services/<name>.yml` + Compose service) |
-| `customer-console` | `customer-console` | 0..1 | `customer-console` | Requires `app.compose` and `app.web` |
-| `operator-console` | `operator-console` | 0..1 | `operator-console` | Requires `app.compose` and `app.web` |
+| `customer-console` | `customer-console` | 0..1 | `customer-console` | Requires `fragments.compose` and `app.web`; receives finalized `Kinds` and `ManagesRoles` |
+| `operator-console` | `operator-console` | 0..1 | `operator-console` | Requires `fragments.compose` and `app.web`; receives finalized `Kinds` and `ManagesRoles` |
 | `observability` | `observability` | 0..1 | `observability` | Configures `modules.observability`, `observability.mode`, or `otel:` |
 | `ci` | `ci` | 0..N | `.` | Additive CI workflows (e.g. `.github/workflows/*.yml`) |
 | `deploy` | `deploy` | 0..N | `.` | Additive deployment assets (`plat5.prod.yml`, `deploy/k8s/`, `deploy/argo/`) |
-| `recipe` | shorthand | — | *(no files copied)* | Expands into a set of slot selections; explicit flags override recipe entries |
 
 ## `requires`, `conflicts`, and `capabilities`
 
@@ -127,7 +124,6 @@ next:
 
 | Field | Type | Rule |
 |-------|------|------|
-| `kinds` | `[]string` | Every listed Plat5 kind name (e.g. `[organization, project]`) must exist in `plat5.yml`. |
 | `authorizer` | string | Required customer authorizer plugin ID (e.g. `topaz`). Enforced at `init` and `add`. |
 | `authorizer_style` | string | Optional: `rbac`, `abac`, `rebac`, or `any`. |
 | `operator` | bool | When `true`, requires the operator module to be enabled. |
@@ -288,28 +284,24 @@ fragments:
       name_claims: [name, nickname]
 ```
 
-### 2. Generic API Starter (`services/go-fiber-tasks-api/plat5.plugin.yml`)
+### 2. Service Template (`services/go-fiber-service/plat5.plugin.yml`)
 
-Can be installed once as `api` (default `service_name: api`) or instantiated multiple times with `plat5 add go-fiber-service --as orders`:
+Can be installed once or instantiated multiple times with `plat5 add go-fiber-service --as orders`:
 
 ```yaml
 schema: 1
-name: go-fiber-tasks-api
+name: go-fiber-service
 type: service
-service_name: api
-description: Go + Fiber reference API (project tasks and user profile)
-cli: ">=0.20.0"
-
-requires:
-  kinds: [organization, project]
+service_name: service
+description: Bare Go + Fiber domain service mounted at /<name> (use --as <name>)
+cli: ">=0.18.0"
 
 target: "[[.ServiceName]]"
 render:
-  - go.mod
   - docker-compose.yml
   - services/service.yml
-exclude:
-  - AGENTS.md
+  - go.mod
+  - main.go
 
 fragments:
   services:
@@ -317,8 +309,6 @@ fragments:
       dest: "services/[[.ServiceName]].yml"
   compose: docker-compose.yml
 
-app:
-  compose: docker-compose.yml
 next:
   - "cd [[.ServiceName]] && go mod tidy && go run ."
 ```

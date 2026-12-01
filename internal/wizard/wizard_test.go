@@ -49,34 +49,32 @@ func sendKey(m Model, k string) Model {
 	return next.(Model)
 }
 
-func TestWizardQuickstartFlowAndBackNav(t *testing.T) {
+func TestWizardExampleAndNewProjectFlow(t *testing.T) {
 	cat := loadTestCatalog(t)
 	m := NewModel(cat, Options{Dir: "demo-app"})
 	if m.step != stepMode {
-		t.Fatalf("expected stepMode when Dir is preset, got %v", m.step)
+		t.Fatalf("expected stepMode when Dir is set, got %v", m.step)
 	}
-	// Pick first recipe (quickstart) → confirm → go back → pick custom.
+	// Down to first example (tasks-saas) -> confirm -> go back -> pick "New project" (top item).
+	m = sendKey(m, "down")
 	m = sendKey(m, "enter")
-	if m.step != stepConfirm || m.recipe != "quickstart" {
-		t.Fatalf("after enter on recipe: step=%v recipe=%q", m.step, m.recipe)
+	if m.step != stepConfirm || m.example != "tasks-saas" {
+		t.Fatalf("after enter on example: step=%v example=%q", m.step, m.example)
 	}
 	m = sendKey(m, "esc")
 	if m.step != stepMode {
 		t.Fatalf("after esc from confirm: step=%v", m.step)
 	}
-	// Navigate down to "custom" (last item) and enter.
-	for i := 0; i < len(m.choices); i++ {
-		m = sendKey(m, "down")
-	}
+	// Back up to "New project" (first item) and enter.
+	m = sendKey(m, "up")
 	m = sendKey(m, "enter")
-	if m.step != stepPreset || !m.customMode {
-		t.Fatalf("expected stepPreset in custom mode, got step=%v custom=%v", m.step, m.customMode)
+	if m.step != stepAuth || !m.customMode {
+		t.Fatalf("expected stepAuth in new project mode, got step=%v custom=%v", m.step, m.customMode)
 	}
-	// Walk through custom steps: preset (saas) → idp (down to auth0) → authorizer (down to cerbos)
-	// → services (toggle second service on) → operator (enabled) → operator-idp (plat5-auth)
-	// → operator-authorizer (disabled) → consoles → observability (local-lgtm) → ci/deploy (toggle github-actions) → confirm.
-	m = sendKey(m, "enter") // preset
-	m = sendKey(m, "down")  // auth0
+	// Walk through steps: idp (down to auth0) -> authorizer (down to cerbos)
+	// -> services (toggle second service on) -> operator (enabled) -> operator-idp (plat5-auth)
+	// -> operator-authorizer (disabled) -> consoles -> observability (local-lgtm) -> ci/deploy (toggle github-actions) -> confirm.
+	m = sendKey(m, "down") // auth0
 	m = sendKey(m, "enter")
 	m = sendKey(m, "down") // cerbos
 	m = sendKey(m, "enter")
@@ -120,11 +118,7 @@ func TestWizardOperatorNoneAndAuthNone(t *testing.T) {
 
 	// Case 1: --operator none hides operator-console and skips operator-idp/operator-authorizer.
 	m := NewModel(cat, Options{Dir: "no-op-app"})
-	for i := 0; i < len(m.choices); i++ {
-		m = sendKey(m, "down")
-	}
-	m = sendKey(m, "enter") // custom
-	m = sendKey(m, "enter") // preset
+	m = sendKey(m, "enter") // New project (first item)
 	// Select idp = none (last choice).
 	for i := 0; i < len(m.choices); i++ {
 		m = sendKey(m, "down")
@@ -156,11 +150,7 @@ func TestWizardOperatorNoneAndAuthNone(t *testing.T) {
 
 	// Case 2: operator enabled + operator-idp none keeps operator enabled with operator-idp=none.
 	m2 := NewModel(cat, Options{Dir: "op-no-auth"})
-	for i := 0; i < len(m2.choices); i++ {
-		m2 = sendKey(m2, "down")
-	}
-	m2 = sendKey(m2, "enter") // custom
-	m2 = sendKey(m2, "enter") // preset
+	m2 = sendKey(m2, "enter") // New project
 	m2 = sendKey(m2, "enter") // idp
 	m2 = sendKey(m2, "enter") // authorizer
 	m2 = sendKey(m2, "enter") // services

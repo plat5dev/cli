@@ -3,12 +3,12 @@
 Run Plat5 locally, and manage a deployment's config. Everything runs in Docker: the CLI is one binary and needs nothing else.
 
 ```bash
-plat5 init my-app       # compose a project from plugins or a recipe (interactive wizard or flags)
+plat5 init my-app       # start a project from integrations, templates, or an example (wizard or flags)
 cd my-app
 plat5 start             # Plat5 and its modules; applies the config; runs your apps; prints links, logins, a key
 ```
 
-`plat5 init` writes a project you own from composable plugins ([`docs/concepts/composition.md`](docs/concepts/composition.md)). Run without flags to launch the interactive wizard, pass `--recipe quickstart -y` for a full starter stack, or `-y` alone for bare Plat5 (`--preset minimal`). With `--recipe b2b-saas -y` (or `--service go-fiber-tasks-api --customer-console solid-customer-console --operator-console solid-operator-console`):
+`plat5 init` creates a project you own using the built-in `organization → project` starting `plat5.yml`, optional **integrations** (`idp`, `authorizer`, `observability`, `ci`, `deploy`), and starter **templates** (`service`, `customer-console`, `operator-console`) — or copies a standalone runnable **example** with `--example <id>` ([`docs/concepts/composition.md`](docs/concepts/composition.md)). Run without flags to launch the interactive wizard, pass `--example tasks-saas -y` for the complete B2B SaaS tasks demo, or pass `-y` alone for bare Plat5. With `--service go-fiber-service:api --customer-console solid-customer-console --operator-console solid-operator-console -y`:
 
 ```
 my-app/
@@ -25,9 +25,9 @@ my-app/
   README.md               what's here, and how to run it
 ```
 
-Every generated service, console, policy, and workflow belongs to your project, not a runtime dependency. Official plugins live in [`plat5dev/registry`](https://github.com/plat5dev/registry) and [`plat5dev/templates`](https://github.com/plat5dev/templates) (`go-fiber-service`, `bun-effect-service`, `node-fastify-service`, `go-fiber-tasks-api`, `bun-effect-tasks-api`, `node-fastify-tasks-api`, `go-topaz-documents-api`, `solid-customer-console`, `solid-operator-console`), and plugins can also be resolved from `owner/repo//subdir@ref`, git URLs, `.tar.gz` URLs, or local directories ([Plugins](#plugins)).
+Every generated service, console, policy, and workflow belongs to your project, not a runtime dependency. Official integrations, starter templates, and standalone examples live in [`plat5dev/registry`](https://github.com/plat5dev/registry) and [`plat5dev/templates`](https://github.com/plat5dev/templates) (`go-fiber-service`, `bun-effect-service`, `node-fastify-service`, `solid-customer-console`, `solid-operator-console`; examples: `tasks-saas`, `topaz-documents`, `enterprise-sso`), and entries can also be resolved from `owner/repo//subdir@ref`, git URLs, `.tar.gz` URLs, or local directories ([Plugins](#plugins)).
 
-`plat5 init my-app -y` (no `--service` or `--recipe`) writes Plat5 alone: `plat5.yml` with one kind (`organization`) and roles (`admin`, `member`), `services/identity.yml`, `services/audit.yml`, `plat5.local.yml`, and `operator.yml`. Add services or providers anytime with `plat5 add`, or add your own service file in `services/`, list it in `plat5.yml`'s `services`, and include it in `docker-compose.yml`. A service file's routes sit in a kind's scope, relative to its node (`/orgs/{organization}/…`), in the `user` scope for the user's own data, such as `/user/notification-settings` (the service gets `X-Plat5-User-Id`), or in `public` ([plat5 `docs/reference/config/services.md`](https://github.com/plat5dev/plat5/blob/master/docs/reference/config/services.md)).
+`plat5 init my-app -y` (no flags) writes Plat5 alone: `plat5.yml` with the default `organization → project` hierarchy and roles (`admin`, `member`, `developer`, `viewer`), `services/identity.yml`, `services/audit.yml`, `plat5.local.yml`, and `operator.yml`. Edit `plat5.yml` and run `plat5 routes generate` anytime to reshape your hierarchy, add integrations or starter templates with `plat5 add`, or add your own service file in `services/`, list it in `plat5.yml`'s `services`, and include it in `docker-compose.yml`. A service file's routes sit in a kind's scope, relative to its node (`/orgs/{organization}/…`), in the `user` scope for the user's own data, such as `/user/notification-settings` (the service gets `X-Plat5-User-Id`), or in `public` ([plat5 `docs/reference/config/services.md`](https://github.com/plat5dev/plat5/blob/master/docs/reference/config/services.md)).
 
 Self-hosting a deployment is compose, not this CLI: [plat5 `docs/guides/deploy.md`](https://github.com/plat5dev/plat5/blob/master/docs/guides/deploy.md).
 
@@ -101,7 +101,7 @@ Local Auth runs in dev mode: `POST /dev/token` mints a token for any email, and 
 
 | Command | |
 |---------|--|
-| `plat5 init [dir] [flags]` | Create a composable project. Without selection flags, launches the interactive wizard; `-y` takes defaults (`--preset minimal`). Composable slot flags: `--recipe`, `--preset`, `--service` (repeatable, optional `:name`), `--idp`, `--authorizer`, `--operator`, `--operator-idp`, `--operator-authorizer`, `--customer-console`, `--operator-console`, `--observability`, `--ci`, `--deploy`, `--set`, `--dry-run`. Pass `none` to disable any optional layer (e.g. `--idp none`, `--operator none`, `--observability none`). `--project-id <id>` sets the project id ([State](#state)); `--sources <dir>` resolves sibling checkouts ([contributors](#contributors-run-checkouts)) |
+| `plat5 init [dir] [flags]` | Create a Plat5 project. Without selection flags, launches the interactive wizard; `-y` uses the built-in `organization → project` starting config. Flags: `--example` (copy a standalone example such as `tasks-saas`, `topaz-documents`, `enterprise-sso`), `--service` (repeatable, optional `:name`), `--idp`, `--authorizer`, `--operator`, `--operator-idp`, `--operator-authorizer`, `--customer-console`, `--operator-console`, `--observability`, `--ci`, `--deploy`, `--set`, `--dry-run`. Pass `none` to disable any optional layer (e.g. `--idp none`, `--operator none`, `--observability none`). `--project-id <id>` sets the project id ([State](#state)); `--sources <dir>` resolves sibling checkouts ([contributors](#contributors-run-checkouts)) |
 | `plat5 add <plugin> [flags]` | Add a service, IdP, authorizer, console, observability, CI, or deploy plugin to an existing project (`--slot`, `--as <name>`, `--set`, `--dry-run`, `-y`) |
 | `plat5 registry <list\|add\|remove\|update\|search\|validate>` | Manage plugin registries and validate a local registry directory |
 | `plat5 start [-x target,…] [-v]` | Run the stack, project infra, and your apps; apply `plat5.yml`; seed the dev user; print the summary |
@@ -236,7 +236,7 @@ The compose contract for project apps and consoles: `plat5 start` runs them with
 
 ## Plugins
 
-Every service, console, IdP, authorizer, observability pipeline, preset, CI pack, deploy overlay, and recipe is a declarative **plugin** directory with a `plat5.plugin.yml` manifest at its root. First-party plugins in [`plat5dev/registry`](https://github.com/plat5dev/registry) and [`plat5dev/templates`](https://github.com/plat5dev/templates) use the exact same format as community plugins.
+Every integration (`idp`, `authorizer`, `observability`, `ci`, `deploy`) and starter template (`service`, `customer-console`, `operator-console`) is a declarative **plugin** directory with a `plat5.plugin.yml` manifest at its root; standalone **examples** (`type: example` in `registry.yml`) are plain runnable Plat5 project directories. First-party entries in [`plat5dev/registry`](https://github.com/plat5dev/registry) and [`plat5dev/templates`](https://github.com/plat5dev/templates) use the exact same format as community registries.
 
 - Project composition, slots, and pipeline: [`docs/concepts/composition.md`](docs/concepts/composition.md)
 - Plugin manifest reference (`plat5.plugin.yml`): [`docs/reference/plugin.md`](docs/reference/plugin.md)
@@ -250,7 +250,7 @@ Every service, console, IdP, authorizer, observability pipeline, preset, CI pack
 `plat5 init --sources <dir>` resolves `plat5`, `auth`, `operator`, `registry`, and `templates` from sibling checkouts under `<dir>` (writing `source:` entries for runtime repos that exist there, and resolving plugins directly from local checkouts).
 
 ```bash
-plat5 init scratch --sources .. --project-id scratch-cli --recipe b2b-saas -y
+plat5 init scratch --sources .. --project-id scratch-cli --example tasks-saas -y
 cd scratch && plat5 start     # builds, then runs; the first Rust build takes a while
 ```
 

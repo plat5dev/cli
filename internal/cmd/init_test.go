@@ -63,7 +63,6 @@ func TestInitNoneSlotSemantics(t *testing.T) {
 			dir,
 			"--registry", filepath.Join(root, "registry"),
 			"--version", "plat5=v0.19.0",
-			"--preset", "minimal",
 			"--idp", "none",
 			"--operator", "none",
 			"--observability", "none",
@@ -108,7 +107,6 @@ func TestInitNoneSlotSemantics(t *testing.T) {
 			"--version", "plat5=v0.19.0",
 			"--version", "auth=v0.4.2",
 			"--version", "operator=v0.9.0",
-			"--preset", "minimal",
 			"--operator-idp", "none",
 			"-y",
 		)
@@ -162,7 +160,6 @@ func TestInitNoneSlotSemantics(t *testing.T) {
 			"--sources", root,
 			"--version", "plat5=v0.19.0",
 			"--version", "auth=v0.4.2",
-			"--preset", "minimal",
 			"--service", "bun-effect-service:api",
 			"--customer-console", "none",
 			"--operator", "none",
