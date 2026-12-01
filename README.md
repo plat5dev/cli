@@ -86,7 +86,7 @@ Plat5
   Grafana           http://localhost:5403  Plat5 folder: Service Health, Auth, Debug
 
 Dev person  dev@example.com
-  Personal key      plat5-k-2-…            acts as them in every tree
+  Personal key      plat5-uk-1-…           acts as them in every tree
 
 Open http://localhost:3001 and sign in as dev@example.com / password.
 ```
@@ -197,7 +197,7 @@ ports:                             # host ports; these are the defaults
   operator: 5410
   operator_auth: 5411
 admin_token: dev-admin-token       # local only
-secret_brand: plat5                # API keys are {brand}-k-2-…, invite tokens {brand}-i-1-…
+secret_brand: plat5                # user keys are {brand}-uk-1-…, member keys {brand}-mk-1-…, invite tokens {brand}-i-1-…
 auth:                              # local Auth, beyond app.web
   clients: [plat5]                 # also the gateway's audiences (Plat5 Auth's aud is the client id)
   origins: []                      # each also allows <origin>/callback

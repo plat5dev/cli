@@ -75,8 +75,8 @@ func (f *fake) handler() http.Handler {
 			f.roots = append(f.roots, n)
 			write(201, n)
 		case "POST /user/keys":
-			f.keys["plat5-k-2-dev"] = true
-			write(201, map[string]string{"id": "01jbx9q3t5vk8m2n4p6r7s8t91", "key": "plat5-k-2-dev"})
+			f.keys["plat5-uk-1-dev"] = true
+			write(201, map[string]string{"id": "01jbx9q3t5vk8m2n4p6r7s8t91", "key": "plat5-uk-1-dev"})
 		default:
 			write(404, map[string]any{})
 		}
@@ -104,7 +104,7 @@ func TestEnsureSeedsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dev.Key != "plat5-k-2-dev" || dev.UserID != "01jbx9q3t5vk8m2n4p6r7s8t9w" || len(dev.Nodes) != 1 {
+	if dev.Key != "plat5-uk-1-dev" || dev.UserID != "01jbx9q3t5vk8m2n4p6r7s8t9w" || len(dev.Nodes) != 1 {
 		t.Fatalf("%+v", dev)
 	}
 	if n := dev.Nodes[0]; n.Kind != "organization" || n.ID != "01jbx9q3t5vk8m2n4p6r7s8t90" || n.Path != "/orgs/dev" {
@@ -143,7 +143,7 @@ func TestEnsureReusesTheNodeByName(t *testing.T) {
 		{"id": "01jbx9q3t5vk8m2n4p6r7s8t93", "slug": "dev-2", "display_name": "Dev", "parent_id": nil},
 	}
 	// A lost state file, or a reset key: the node is found, not made again.
-	dev, err := Ensure(c, &state.Dev{Email: "dev@example.com", Key: "plat5-k-2-gone"})
+	dev, err := Ensure(c, &state.Dev{Email: "dev@example.com", Key: "plat5-uk-1-gone"})
 	if err != nil {
 		t.Fatal(err)
 	}

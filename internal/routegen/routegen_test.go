@@ -120,6 +120,20 @@ func TestGenerate(t *testing.T) {
 	if r := find(t, identity, "team", "/members/{member_id}/status"); !reflect.DeepEqual(r.Methods, []Method{{"PATCH", []string{"team:bindings:write"}}}) {
 		t.Errorf("/members/{member_id}/status: %+v", r)
 	}
+	if r := find(t, identity, "team", "/membership/keys"); !r.UserCredential || r.Upstream != "/nodes/{team.id}/members/{member.id}/keys" ||
+		!reflect.DeepEqual(r.Methods, []Method{{"GET", []string{AnyMember}}, {"POST", []string{AnyMember}}}) {
+		t.Errorf("/membership/keys: %+v", r)
+	}
+	if r := find(t, identity, "team", "/membership/keys/{key_id}"); !r.UserCredential || r.Upstream != "/nodes/{team.id}/members/{member.id}/keys/{key_id}" ||
+		!reflect.DeepEqual(r.Methods, []Method{{"PATCH", []string{AnyMember}}, {"DELETE", []string{AnyMember}}}) {
+		t.Errorf("/membership/keys/{key_id}: %+v", r)
+	}
+	if r := find(t, identity, "team", "/members/{member_id}/keys"); !reflect.DeepEqual(r.Methods, []Method{{"GET", []string{"team:bindings:read"}}}) {
+		t.Errorf("/members/{member_id}/keys: %+v", r)
+	}
+	if r := find(t, identity, "team", "/members/{member_id}/keys/{key_id}"); !reflect.DeepEqual(r.Methods, []Method{{"DELETE", []string{"team:bindings:write"}}}) {
+		t.Errorf("/members/{member_id}/keys/{key_id}: %+v", r)
+	}
 	if r := find(t, identity, "team", "/service-accounts/{service_account_id}/keys/{key_id}"); !reflect.DeepEqual(r.Methods, []Method{
 		{"PATCH", []string{"team:bindings:write"}}, {"DELETE", []string{"team:bindings:write"}},
 	}) {

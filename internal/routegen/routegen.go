@@ -74,9 +74,10 @@ type Method struct {
 type Route struct {
 	Path string
 	// Upstream is set only when it isn't the scope's upstream_prefix plus Path.
-	Upstream     string
-	AllowDeleted bool
-	Methods      []Method
+	Upstream       string
+	AllowDeleted   bool
+	UserCredential bool
+	Methods        []Method
 }
 
 // Scope is one scope block: a kind's, or user.
@@ -239,7 +240,11 @@ func Generate(kinds []Kind, opts Options) (identity, audit File) {
 		}
 		routes = append(routes, Route{Path: "/membership", Upstream: prefix + "/memberships/{member.id}", Methods: []Method{{"GET", anyMember}}})
 		if k.Root() {
-			routes = append(routes, Route{Path: "/membership", Upstream: prefix + "/members/{member.id}", Methods: []Method{{"DELETE", anyMember}}})
+			routes = append(routes,
+				Route{Path: "/membership", Upstream: prefix + "/members/{member.id}", Methods: []Method{{"DELETE", anyMember}}},
+				Route{Path: "/membership/keys", Upstream: prefix + "/members/{member.id}/keys", UserCredential: true, Methods: []Method{{"GET", anyMember}, {"POST", anyMember}}},
+				Route{Path: "/membership/keys/{key_id}", Upstream: prefix + "/members/{member.id}/keys/{key_id}", UserCredential: true, Methods: []Method{{"PATCH", anyMember}, {"DELETE", anyMember}}},
+			)
 		}
 		managesRoles := !opts.ExternalAuthorizer || opts.HasRoles
 		customRolesRoutes := !opts.ExternalAuthorizer
@@ -282,6 +287,8 @@ func Generate(kinds []Kind, opts Options) (identity, audit File) {
 				Route{Path: "/members", Methods: []Method{{"GET", read}}},
 				Route{Path: "/members/{member_id}", Methods: []Method{{"GET", anyMember}, {"DELETE", write}}},
 				Route{Path: "/members/{member_id}/status", Methods: []Method{{"PATCH", write}}},
+				Route{Path: "/members/{member_id}/keys", Methods: []Method{{"GET", read}}},
+				Route{Path: "/members/{member_id}/keys/{key_id}", Methods: []Method{{"DELETE", write}}},
 			)
 			if managesRoles {
 				routes = append(routes,
@@ -631,6 +638,9 @@ func Render(f File, kept map[string]any) ([]byte, error) {
 			}
 			if r.AllowDeleted {
 				b.WriteString("          allow_deleted: true\n")
+			}
+			if r.UserCredential {
+				b.WriteString("          user_credential: true\n")
 			}
 			if r.Methods[0].Required == nil {
 				verbs := make([]string, len(r.Methods))

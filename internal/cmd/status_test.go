@@ -38,7 +38,7 @@ operator:
 // one block, then the dev person's key: no curl recipes, no dev nodes.
 func TestSummary(t *testing.T) {
 	st := state.State{AppCompose: "/x/docker-compose.yml", Dev: &state.Dev{
-		Email: config.DevEmail, Key: "plat5-k-2-abc",
+		Email: config.DevEmail, Key: "plat5-uk-1-abc",
 		Nodes: []state.DevNode{{Kind: "organization", ID: "0193-org", Slug: "dev", Path: "/orgs/dev"}},
 	}}
 	out := captureStdout(t, func() { printSummary(summaryStack(t), st) })
@@ -56,7 +56,7 @@ Plat5
   Grafana           http://localhost:5403  Plat5 folder: Service Health, Auth, Debug
 
 Dev person  dev@example.com
-  Personal key      plat5-k-2-abc          acts as them in every tree
+  Personal key      plat5-uk-1-abc         acts as them in every tree
 
 `
 	if out != want {
