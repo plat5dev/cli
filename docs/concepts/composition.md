@@ -71,9 +71,9 @@ Both `plat5 init` and `plat5 add` execute the same six stages. Stages 1–5 perf
 4. Assemble   Apply fragments in two deterministic phases to build an in-memory Plan:
                 Phase 1 (Integrations):
                   a. base plat5.yml   → built-in default (on init) or existing plat5.yml (on add)
-                  b. authorizer       → patch plat5.yml (keep RBAC, hybrid roles, or external authzen)
+                  b. authorizer       → patch plat5.yml (roles only, authorizer + roles, or authorizer only)
                   c. idp / operator / observability → patch plat5.local.yml, operator.yml, infra compose
-                  d. finalize meta    → reconcile hybrid/external RBAC fields and extract Kinds + AuthzMode
+                  d. finalize meta    → reconcile authorizer/roles fields and extract Kinds + HasAuthorizer/ManagesRoles
                 Phase 2 (Templates & Ops):
                   e. service (0..N)   → copy/render each service dir + services/<name>.yml with Kinds & separator
                   f. consoles         → copy/render consoles from finalized Kinds + ManagesRoles, wire origins
@@ -116,7 +116,7 @@ plat5 add stripe-billing --dry-run        # preview file diff and config changes
 
 - Reads existing `plat5.yml`, `services/*.yml`, `plat5.local.yml`, `operator.yml`, `docker-compose.infra.yml`, and `docker-compose.yml` as the starting state instead of the built-in default `plat5.yml`.
 - Patches existing YAML files at the `yaml.Node` AST level so hand-written comments and key ordering are preserved.
-- Renders service and console templates against the project's actual `plat5.yml` `Kinds` and `AuthzMode` (including any hierarchy edits you made after `init`).
+- Renders service and console templates against the project's actual `plat5.yml` `Kinds`, `HasAuthorizer`, and `ManagesRoles` (including any hierarchy edits you made after `init`).
 - Runs `plat5yml.Config.Validate()` across existing + newly added services before writing, catching route collisions or missing kinds immediately.
 - Refuses to overwrite existing non-managed files unless `--force` is passed.
 

@@ -40,13 +40,13 @@ type Options struct {
 	// for example "POST /orgs"). Matched by HTTP method and path shape.
 	Exclude []string
 	// ExternalAuthorizer marks an external AuthZEN PDP deployment.
-	// When HybridAuthorizer is false (full external mode), built-in RBAC routes
-	// (bindings, groups, roles, permissions) are omitted.
-	// When HybridAuthorizer is true (authorizer + roles), bindings, groups, and
+	// When ExternalAuthorizer is true and HasRoles is false, Plat5-managed role
+	// routes (bindings, groups, roles, permissions) are omitted.
+	// When ExternalAuthorizer is true and HasRoles is true, bindings, groups, and
 	// read-only roles routes are kept while custom-role mutations and
 	// /permissions are omitted.
 	ExternalAuthorizer bool
-	HybridAuthorizer   bool
+	HasRoles           bool
 }
 
 // Prefix is the kind's permission prefix: its list_permission without
@@ -241,7 +241,7 @@ func Generate(kinds []Kind, opts Options) (identity, audit File) {
 		if k.Root() {
 			routes = append(routes, Route{Path: "/membership", Upstream: prefix + "/members/{member.id}", Methods: []Method{{"DELETE", anyMember}}})
 		}
-		managesRoles := !opts.ExternalAuthorizer || opts.HybridAuthorizer
+		managesRoles := !opts.ExternalAuthorizer || opts.HasRoles
 		customRolesRoutes := !opts.ExternalAuthorizer
 		if managesRoles {
 			routes = append(routes,
@@ -692,8 +692,8 @@ func WriteFiles(opts Options, paths ...string) ([]string, error) {
 	if !genOpts.ExternalAuthorizer {
 		genOpts.ExternalAuthorizer = HasExternalAuthorizer(docs...)
 	}
-	if genOpts.ExternalAuthorizer && !genOpts.HybridAuthorizer {
-		genOpts.HybridAuthorizer = HasRoles(docs...)
+	if genOpts.ExternalAuthorizer && !genOpts.HasRoles {
+		genOpts.HasRoles = HasRoles(docs...)
 	}
 	if claimed := claimedRoutes(kinds, docs, paths); len(claimed) > 0 {
 		genOpts.Exclude = append(append([]string(nil), opts.Exclude...), claimed...)

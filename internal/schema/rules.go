@@ -26,8 +26,8 @@ func checkStaticRules(instance any) []FieldError {
 	}
 
 	// External authorizer rules:
-	// - Full external (authorizer without roles): kinds.<k>.bind_creator is forbidden.
-	// - Hybrid (authorizer with roles): roles_property cannot start with reserved subject properties.
+	// - authorizer without roles: kinds.<k>.bind_creator is forbidden.
+	// - authorizer with roles: roles_property cannot start with reserved subject properties.
 	if authzRaw, ok := cfg["authorizer"]; ok && authzRaw != nil {
 		if len(roles) == 0 {
 			for kName, kRaw := range kinds {

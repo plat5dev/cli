@@ -147,14 +147,10 @@ func pluralizeLabel(label string) string {
 	}
 }
 
-func authzModeFromPlat5(plat5Bytes []byte) (mode string, managesRoles bool) {
-	if !routegen.HasExternalAuthorizer(plat5Bytes) {
-		return "rbac", true
-	}
-	if routegen.HasRoles(plat5Bytes) {
-		return "hybrid", true
-	}
-	return "external", false
+func authzFlagsFromPlat5(plat5Bytes []byte) (hasAuthorizer, managesRoles bool) {
+	hasAuthorizer = routegen.HasExternalAuthorizer(plat5Bytes)
+	managesRoles = !hasAuthorizer || routegen.HasRoles(plat5Bytes)
+	return hasAuthorizer, managesRoles
 }
 
 // BuildExample creates a Plan that copies a standalone runnable example directory

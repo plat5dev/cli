@@ -343,14 +343,14 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 	var (
 		beforeKinds         []routegen.Kind
 		beforeExternalAuthz bool
-		beforeHybridAuthz   bool
+		beforeHasRoles      bool
 		beforePermSep       string
 		beforeClaimed       []string
 	)
 	if isAdd {
 		beforePermSep = existing.PermissionSep
 		beforeExternalAuthz = routegen.HasExternalAuthorizer(existing.Plat5YML)
-		beforeHybridAuthz = beforeExternalAuthz && routegen.HasRoles(existing.Plat5YML)
+		beforeHasRoles = routegen.HasRoles(existing.Plat5YML)
 		if bk, err := routegen.ReadKinds(existing.Plat5YML); err == nil {
 			beforeKinds = bk
 			if beforeSvcs, err := parseNonCoreServices(existing.ServiceFiles); err == nil {
@@ -384,17 +384,17 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		assembledKinds []KindInfo
 		kindNames      []string
 		rootKind       KindInfo
-		authzMode      = "rbac"
+		hasAuthorizer  = false
 		managesRoles   = true
 	)
 	refreshPlat5Meta := func() {
 		assembledKinds, kindNames, rootKind = buildKindInfos(plat5Bytes)
-		authzMode, managesRoles = authzModeFromPlat5(plat5Bytes)
+		hasAuthorizer, managesRoles = authzFlagsFromPlat5(plat5Bytes)
 	}
 	refreshPlat5Meta()
 
 	applyPlugin := func(p *plugin.Plugin) error {
-		ctx := templateContext(spec, p, permSep, selected, serviceNames, hasOperator, hasCustomerConsole, assembledKinds, kindNames, rootKind, authzMode, managesRoles)
+		ctx := templateContext(spec, p, permSep, selected, serviceNames, hasOperator, hasCustomerConsole, assembledKinds, kindNames, rootKind, hasAuthorizer, managesRoles)
 
 		// Resolve prompt defaults.
 		resolvedPrompts, err := resolvePrompts(p, ctx)
@@ -608,9 +608,9 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		}
 	}
 
-	// Reconcile RBAC-only fields when an external authorizer is active:
-	// - Full external (authorizer without roles): strip kinds.<k>.bind_creator.
-	// - Hybrid (authorizer with roles): strip roles.<r>.permissions and custom_roles
+	// Reconcile fields incompatible with an external authorizer:
+	// - authorizer without roles: strip kinds.<k>.bind_creator.
+	// - authorizer with roles: strip roles.<r>.permissions and custom_roles
 	//   so the external PDP is the single source of truth for role→action rules.
 	if routegen.HasExternalAuthorizer(plat5Bytes) {
 		if routegen.HasRoles(plat5Bytes) {
@@ -636,7 +636,7 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 					var err error
 					plat5Bytes, err = MergeYAMLNode(plat5Bytes, patch)
 					if err != nil {
-						return nil, fmt.Errorf("strip hybrid RBAC fields: %w", err)
+						return nil, fmt.Errorf("strip authorizer-incompatible RBAC fields: %w", err)
 					}
 				}
 			}
@@ -662,7 +662,7 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		}
 	}
 
-	// Refresh Kinds & AuthzMode from the finalized plat5.yml before rendering templates.
+	// Refresh Kinds & authz flags from the finalized plat5.yml before rendering templates.
 	refreshPlat5Meta()
 
 	// Phase 2: Templates & Ops (service, customer-console, operator-console, ci, deploy).
@@ -674,7 +674,7 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 
 	// Stage 4d: Run routegen.Generate for identity & audit using assembled kinds + claimed routes.
 	// On Day-2 add, preserve existing services/identity.yml and services/audit.yml untouched
-	// unless kinds, external-authorizer mode, permission_separator, or claimed routes changed.
+	// unless kinds, external-authorizer/roles settings, permission_separator, or claimed routes changed.
 	kinds, err := routegen.ReadKinds(plat5Bytes)
 	if err != nil {
 		return nil, fmt.Errorf("plat5.yml kinds: %w", err)
@@ -686,14 +686,14 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 	claimed := routegen.ClaimedRoutesFromServices(kinds, parsedServices)
 	sort.Strings(claimed)
 	afterExternalAuthz := routegen.HasExternalAuthorizer(plat5Bytes)
-	afterHybridAuthz := afterExternalAuthz && routegen.HasRoles(plat5Bytes)
+	afterHasRoles := routegen.HasRoles(plat5Bytes)
 
 	regenNeeded := !isAdd ||
 		len(serviceFiles["services/identity.yml"]) == 0 ||
 		len(serviceFiles["services/audit.yml"]) == 0 ||
 		!reflect.DeepEqual(beforeKinds, kinds) ||
 		beforeExternalAuthz != afterExternalAuthz ||
-		beforeHybridAuthz != afterHybridAuthz ||
+		beforeHasRoles != afterHasRoles ||
 		beforePermSep != permSep ||
 		!reflect.DeepEqual(beforeClaimed, claimed)
 
@@ -706,7 +706,7 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 			PermissionSeparator: permSep,
 			Exclude:             excludes,
 			ExternalAuthorizer:  afterExternalAuthz,
-			HybridAuthorizer:    afterHybridAuthz,
+			HasRoles:            afterHasRoles,
 		})
 		for _, gen := range []routegen.File{idFile, auditFile} {
 			rel := "services/" + gen.Service + ".yml"
@@ -1087,7 +1087,7 @@ type TemplateContext struct {
 	Kinds               []KindInfo
 	KindNames           []string
 	RootKind            KindInfo
-	AuthzMode           string
+	HasAuthorizer       bool
 	ManagesRoles        bool
 }
 
@@ -1096,7 +1096,7 @@ func (c *TemplateContext) Perm(parts ...string) string {
 	return strings.Join(parts, c.PermissionSeparator)
 }
 
-func templateContext(spec Spec, p *plugin.Plugin, permSep string, selected map[string]string, services []string, hasOperator, hasCustomerConsole bool, kinds []KindInfo, kindNames []string, rootKind KindInfo, authzMode string, managesRoles bool) *TemplateContext {
+func templateContext(spec Spec, p *plugin.Plugin, permSep string, selected map[string]string, services []string, hasOperator, hasCustomerConsole bool, kinds []KindInfo, kindNames []string, rootKind KindInfo, hasAuthorizer, managesRoles bool) *TemplateContext {
 	return &TemplateContext{
 		ProjectID:           spec.ProjectID,
 		ServiceName:         p.ServiceName,
@@ -1111,7 +1111,7 @@ func templateContext(spec Spec, p *plugin.Plugin, permSep string, selected map[s
 		Kinds:               kinds,
 		KindNames:           kindNames,
 		RootKind:            rootKind,
-		AuthzMode:           authzMode,
+		HasAuthorizer:       hasAuthorizer,
 		ManagesRoles:        managesRoles,
 	}
 }

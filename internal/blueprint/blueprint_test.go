@@ -115,19 +115,19 @@ func TestMatrixBuildAndValidate(t *testing.T) {
 			t.Fatalf("workflow corrupted: %v\n%s", err, wf)
 		}
 
-		// Verify Cerbos assembled in hybrid mode: authorizer.roles_property + roles without permissions + hybrid identity routes.
+		// Verify Cerbos assembled with authorizer.roles_property + roles without permissions + role-storage identity routes.
 		p5, _ := os.ReadFile(filepath.Join(dir, "plat5.yml"))
 		p5s := string(p5)
 		if !strings.Contains(p5s, "roles_property: cerbos.roles") || !strings.Contains(p5s, "creator_role: admin") {
-			t.Fatalf("expected hybrid cerbos plat5.yml:\n%s", p5s)
+			t.Fatalf("expected cerbos authorizer + roles plat5.yml:\n%s", p5s)
 		}
 		if strings.Contains(p5s, "custom_roles:") {
-			t.Fatalf("hybrid cerbos plat5.yml should strip custom_roles:\n%s", p5s)
+			t.Fatalf("cerbos plat5.yml should strip custom_roles:\n%s", p5s)
 		}
 		idYML, _ := os.ReadFile(filepath.Join(dir, "services", "identity.yml"))
 		ids := string(idYML)
 		if !strings.Contains(ids, "/bindings") || !strings.Contains(ids, "/groups") || strings.Contains(ids, "/permissions") {
-			t.Fatalf("expected hybrid identity routes (bindings+groups, no /permissions):\n%s", ids)
+			t.Fatalf("expected authorizer + roles identity routes (bindings+groups, no /permissions):\n%s", ids)
 		}
 		// Verify starter consoles rendered Kinds + ManagesRoles cleanly.
 		treeTS, _ := os.ReadFile(filepath.Join(dir, "customer-console", "src", "api", "tree.ts"))

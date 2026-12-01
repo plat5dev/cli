@@ -234,11 +234,11 @@ func TestGenerateExternalAuthorizerOmitsRBACRoutes(t *testing.T) {
 	_ = find(t, identity, "organization", "/service-accounts")
 }
 
-func TestGenerateHybridAuthorizerKeepsRoleStorageOmitsCustomRoles(t *testing.T) {
+func TestGenerateAuthorizerWithRolesKeepsRoleStorageOmitsCustomRoles(t *testing.T) {
 	identity, _ := Generate([]Kind{
 		{Name: "organization", Path: "/orgs/{organization}", ListPermission: "organization:read"},
 		{Name: "project", Parent: "organization", Path: "/projects/{project}", ListPermission: "project:read"},
-	}, Options{PermissionSeparator: ":", ExternalAuthorizer: true, HybridAuthorizer: true})
+	}, Options{PermissionSeparator: ":", ExternalAuthorizer: true, HasRoles: true})
 
 	// Bindings, groups, and read-only roles routes remain present.
 	_ = find(t, identity, "organization", "/bindings")
@@ -246,16 +246,16 @@ func TestGenerateHybridAuthorizerKeepsRoleStorageOmitsCustomRoles(t *testing.T) 
 	_ = find(t, identity, "organization", "/groups")
 	roles := find(t, identity, "organization", "/roles")
 	if len(roles.Methods) != 1 || roles.Methods[0].Verb != "GET" {
-		t.Fatalf("hybrid /roles should be GET-only, got %+v", roles.Methods)
+		t.Fatalf("authorizer + roles /roles should be GET-only, got %+v", roles.Methods)
 	}
 	roleItem := find(t, identity, "organization", "/roles/{role_id}")
 	if len(roleItem.Methods) != 1 || roleItem.Methods[0].Verb != "GET" {
-		t.Fatalf("hybrid /roles/{role_id} should be GET-only, got %+v", roleItem.Methods)
+		t.Fatalf("authorizer + roles /roles/{role_id} should be GET-only, got %+v", roleItem.Methods)
 	}
 	for _, s := range identity.Scopes {
 		for _, r := range s.Routes {
 			if r.Path == "/permissions" {
-				t.Errorf("hybrid authorizer mode should omit %s /permissions", s.Name)
+				t.Errorf("authorizer + roles should omit %s /permissions", s.Name)
 			}
 		}
 	}
