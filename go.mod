@@ -7,12 +7,10 @@ require (
 	github.com/charmbracelet/bubbletea v1.3.6
 	github.com/charmbracelet/huh v1.0.0
 	github.com/charmbracelet/lipgloss v1.1.0
-	github.com/plat5dev/plat5 v0.0.0
+	github.com/plat5dev/plat5 v0.22.0
 	github.com/spf13/cobra v1.9.1
 	gopkg.in/yaml.v3 v3.0.1
 )
-
-replace github.com/plat5dev/plat5 => ../plat5
 
 require (
 	github.com/atotto/clipboard v0.1.4 // indirect
