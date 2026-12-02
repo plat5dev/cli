@@ -255,7 +255,7 @@ func validateRegistrySampleAssemblies(dir string) (int, []string) {
 
 	spec := blueprint.Spec{
 		ProjectID: "validate-check",
-		Versions:  map[string]string{"plat5": "v0.20.0", "auth": "v0.4.2", "operator": "v0.10.0"},
+		Versions:  map[string]string{"plat5": "v0.22.0", "auth": "v0.6.0", "operator": "v0.12.0"},
 	}
 	var problems []string
 	count := 0

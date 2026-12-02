@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/plat5dev/cli/internal/config"
 	"github.com/plat5dev/cli/internal/plugin"
 )
 
@@ -51,7 +52,7 @@ func TestValidateAndResolveSiblingRegistry(t *testing.T) {
 		t.Fatalf("registry validation problems:\n%s", strings.Join(problems, "\n"))
 	}
 
-	res := &Resolver{SourcesDir: root, CLIVersion: "0.20.0"}
+	res := &Resolver{SourcesDir: root, CLIVersion: config.SchemaVersion}
 	for _, tc := range []struct {
 		ref      string
 		wantType string

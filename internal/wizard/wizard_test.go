@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/plat5dev/cli/internal/config"
 	"github.com/plat5dev/cli/internal/plugin"
 	"github.com/plat5dev/cli/internal/registry"
 )
@@ -22,7 +23,7 @@ func loadTestCatalog(t *testing.T) *Catalog {
 	}
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	cat, err := LoadCatalog(&registry.Resolver{SourcesDir: root, CLIVersion: "0.20.0"})
+	cat, err := LoadCatalog(&registry.Resolver{SourcesDir: root, CLIVersion: config.SchemaVersion})
 	if err != nil {
 		t.Fatal(err)
 	}

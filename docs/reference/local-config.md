@@ -18,13 +18,13 @@ The minimum CLI schema version is tracked in [`internal/config/cliversion.go`](.
 
 ```yaml
 project_id: my-app
-cli: ">=0.20.0"
+cli: ">=0.21.0"
 env_file: .env.local              # optional; default .env.local if present
 
 versions:                         # or source: { plat5: ../plat5, ... }
-  plat5: v0.21.0
-  auth: v0.5.0
-  operator: v0.11.0
+  plat5: v0.22.0
+  auth: v0.6.0
+  operator: v0.12.0
 
 modules:
   auth: true                      # false when using idp_config: or AUTH_* in .env.local

@@ -19,7 +19,7 @@ func siblingResolver(t *testing.T) *registry.Resolver {
 	}
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	return &registry.Resolver{SourcesDir: root, CLIVersion: "0.20.0"}
+	return &registry.Resolver{SourcesDir: root, CLIVersion: config.SchemaVersion}
 }
 
 func mustLoad(t *testing.T, res *registry.Resolver, ref, slot, as string, prompts map[string]string) *plugin.Plugin {
