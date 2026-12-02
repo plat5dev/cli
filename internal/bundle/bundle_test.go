@@ -68,11 +68,12 @@ func TestCoreEnv(t *testing.T) {
 	data, _ := content.ReadFile("stack/core.yml")
 	core := string(data)
 	for _, want := range []string{
-		"AUTH_ALLOWED_AUDIENCES: ${IDP_AUDIENCES:?}",
-		"AUTH_SUBJECT_CLAIM: ${IDP_SUBJECT_CLAIM:?}",
-		"AUTH_NAME_CLAIMS: ${IDP_NAME_CLAIMS}",
+		"control-plane-migrate:",
+		"identity-migrate:",
+		"audit-migrate:",
 		"IDENTITY_INTERNAL_URL: http://identity:3001",
 		"ADMIT_CACHE_TTL: 5s",
+		"AUDIT_MODE: ${AUDIT_MODE:-sync}",
 	} {
 		if !strings.Contains(core, want) {
 			t.Errorf("core.yml lacks %q", want)
@@ -125,6 +126,15 @@ func TestOperatorEnvMatchesOperator(t *testing.T) {
 		}
 	}
 	telemetry := map[string]bool{"OTEL_EXPORTER_OTLP_ENDPOINT": true, "OTEL_SERVICE_NAME": true, "OTEL_RESOURCE_ATTRIBUTES": true}
+	// Single-issuer AUTH_* vars on operator are injected via override.yml so they stay
+	// mutually exclusive with IDP_CONFIG_FILE when operator_idp_config is configured.
+	overrideAuth := map[string]bool{
+		"AUTH_ISSUER":               true,
+		"AUTH_JWKS_URI":             true,
+		"AUTH_ALLOWED_AUDIENCES":    true,
+		"AUTH_OPERATOR_ID_CLAIM":    true,
+		"AUTH_OPERATOR_EMAIL_CLAIM": true,
+	}
 	for svc, env := range cli {
 		known, ok := op[svc]
 		if !ok {
@@ -137,7 +147,7 @@ func TestOperatorEnvMatchesOperator(t *testing.T) {
 			}
 		}
 		for k := range known {
-			if !env[k] {
+			if !env[k] && !(svc == "operator" && overrideAuth[k]) {
 				t.Errorf("operator's compose sets %s on %s; operator.yml doesn't", k, svc)
 			}
 		}

@@ -77,7 +77,7 @@ func TestMatrixBuildAndValidate(t *testing.T) {
 		}
 
 		// Verify secret hygiene: glc_supersecret / GRAFANA_CLOUD_OTLP_AUTH MUST be in .env.local (0600) and NEVER in plat5.local.yml or .env.example.
-		const wantAuth = "MTIzNDU6Z2xjX3N1cGVyc2VjcmV0" // base64("12345:glc_supersecret")
+		const wantAuth = "MTIzNDU6Z2xjX3N1cGVyc2VjcmV0"
 		localYML, _ := os.ReadFile(filepath.Join(dir, config.FileName))
 		if strings.Contains(string(localYML), "glc_supersecret") || strings.Contains(string(localYML), wantAuth) {
 			t.Fatal("secret leaked into plat5.local.yml!")
@@ -94,7 +94,7 @@ func TestMatrixBuildAndValidate(t *testing.T) {
 			t.Fatalf(".env.local mode = %o, want 0600", fi.Mode().Perm())
 		}
 
-		// Verify plat5.local.yml actually resolves cleanly with config.Resolve!
+		// Verify plat5.local.yml resolves cleanly and points at valid portable idp.yml files.
 		f, err := config.Parse(localYML)
 		if err != nil {
 			t.Fatalf("config.Parse: %v\n%s", err, localYML)
@@ -103,8 +103,13 @@ func TestMatrixBuildAndValidate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("config.Resolve: %v\n%s", err, localYML)
 		}
-		if resolved.IdP.Issuer != "https://acme.us.auth0.com/" || resolved.OperatorIdP.Issuer != "https://acme.okta.com/oauth2/default" {
-			t.Fatalf("resolved IdPs: cust=%+v op=%+v", resolved.IdP, resolved.OperatorIdP)
+		custIdP, err := resolved.LoadIdPConfig()
+		if err != nil || custIdP == nil || custIdP.Issuers[0].Issuer != "https://acme.us.auth0.com/" {
+			t.Fatalf("customer idp_config: %+v %v", custIdP, err)
+		}
+		opIdP, err := resolved.LoadOperatorIdPConfig()
+		if err != nil || opIdP == nil || opIdP.Issuers[0].Issuer != "https://acme.okta.com/oauth2/default" {
+			t.Fatalf("operator idp_config: %+v %v", opIdP, err)
 		}
 		if resolved.ObservabilityMode != config.ObservabilityAlloyOnly || resolved.InfraCompose == "" {
 			t.Fatalf("obs=%q infra=%q", resolved.ObservabilityMode, resolved.InfraCompose)
@@ -116,19 +121,23 @@ func TestMatrixBuildAndValidate(t *testing.T) {
 			t.Fatalf("workflow corrupted: %v\n%s", err, wf)
 		}
 
-		// Verify Cerbos assembled with authorizer.roles_property + roles without permissions + role-storage identity routes.
+		// Verify Cerbos assembled with authorizer.roles_property + require_roles: true + declarative identity/audit (no generated services/identity.yml).
 		p5, _ := os.ReadFile(filepath.Join(dir, "plat5.yml"))
 		p5s := string(p5)
-		if !strings.Contains(p5s, "roles_property: cerbos.roles") || !strings.Contains(p5s, "creator_role: admin") {
-			t.Fatalf("expected cerbos authorizer + roles plat5.yml:\n%s", p5s)
+		if !strings.Contains(p5s, "roles_property: cerbos.roles") || !strings.Contains(p5s, "require_roles: true") || !strings.Contains(p5s, "creator_role: admin") {
+			t.Fatalf("expected cerbos authorizer + require_roles + roles plat5.yml:\n%s", p5s)
+		}
+		if !strings.Contains(p5s, "identity: true") || !strings.Contains(p5s, "audit: true") {
+			t.Fatalf("expected declarative identity: true and audit: true in plat5.yml:\n%s", p5s)
 		}
 		if strings.Contains(p5s, "custom_roles:") {
 			t.Fatalf("cerbos plat5.yml should strip custom_roles:\n%s", p5s)
 		}
-		idYML, _ := os.ReadFile(filepath.Join(dir, "services", "identity.yml"))
-		ids := string(idYML)
-		if !strings.Contains(ids, "/bindings") || !strings.Contains(ids, "/groups") || strings.Contains(ids, "/permissions") {
-			t.Fatalf("expected authorizer + roles identity routes (bindings+groups, no /permissions):\n%s", ids)
+		if _, err := os.Stat(filepath.Join(dir, "services", "identity.yml")); !os.IsNotExist(err) {
+			t.Fatalf("services/identity.yml must not be generated")
+		}
+		if _, err := os.Stat(filepath.Join(dir, "services", "audit.yml")); !os.IsNotExist(err) {
+			t.Fatalf("services/audit.yml must not be generated")
 		}
 		// Verify starter consoles rendered Kinds + ManagesRoles cleanly.
 		treeTS, _ := os.ReadFile(filepath.Join(dir, "customer-console", "src", "api", "tree.ts"))
@@ -156,13 +165,13 @@ func TestMatrixBuildAndValidate(t *testing.T) {
 		if _, err := plan.Apply(dir, false); err != nil {
 			t.Fatal(err)
 		}
+		p5, _ := os.ReadFile(filepath.Join(dir, "plat5.yml"))
+		if !strings.Contains(string(p5), `permission_separator: "_"`) && !strings.Contains(string(p5), `permission_separator: _`) {
+			t.Fatalf("plat5.yml should set top-level permission_separator '_':\n%s", p5)
+		}
 		apiSvc, _ := os.ReadFile(filepath.Join(dir, "services", "api.yml"))
 		if !strings.Contains(string(apiSvc), "organization_read") || strings.Contains(string(apiSvc), "organization:read") {
 			t.Fatalf("api.yml should use underscore separator:\n%s", apiSvc)
-		}
-		idSvc, _ := os.ReadFile(filepath.Join(dir, "services", "identity.yml"))
-		if !strings.Contains(string(idSvc), "organization_read") {
-			t.Fatalf("identity.yml should use underscore separator:\n%s", idSvc)
 		}
 		treeTS, _ := os.ReadFile(filepath.Join(dir, "customer-console", "src", "api", "tree.ts"))
 		if !strings.Contains(string(treeTS), `export const MANAGES_ROLES = false`) {
@@ -192,7 +201,6 @@ func TestDay2AddPreservesCommentsAndMultiService(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Simulate user hand-editing plat5.yml with a custom comment!
 	p5Path := filepath.Join(dir, "plat5.yml")
 	orig, _ := os.ReadFile(p5Path)
 	withComment := "# MY IMPORTANT CUSTOM COMMENT\n" + string(orig)
@@ -200,7 +208,6 @@ func TestDay2AddPreservesCommentsAndMultiService(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Day-2 add: github-actions + env-overlays must preserve user's custom comment in plat5.yml!
 	existing, err := LoadExisting(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -220,7 +227,6 @@ func TestDay2AddPreservesCommentsAndMultiService(t *testing.T) {
 		t.Fatalf("user comment lost on Day-2 add:\n%s", after)
 	}
 
-	// Day-2 add: adding a duplicate service name ("api") must fail cleanly before writing!
 	existing, _ = LoadExisting(dir)
 	if _, err := Build(spec, []*plugin.Plugin{
 		mustLoad(t, res, "go-fiber-service", plugin.SlotService, "api", nil),
@@ -235,7 +241,6 @@ func TestSecurityPathTraversalAndGlobalSecretScan(t *testing.T) {
 		Versions:  map[string]string{"plat5": "v0.19.0", "auth": "v0.4.0", "operator": "v0.9.0"},
 	}
 
-	// 1. Target escaping project root must fail.
 	evilDir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(evilDir, "payload.txt"), []byte("boom"), 0o644)
 	evilTarget := &plugin.Plugin{
@@ -251,7 +256,6 @@ func TestSecurityPathTraversalAndGlobalSecretScan(t *testing.T) {
 		t.Fatalf("expected target path traversal error, got %v", err)
 	}
 
-	// 2. Service fragment dest escaping project root must fail.
 	svcDir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(svcDir, "svc.yml"), []byte("x:\n  url: http://x:3000\n"), 0o644)
 	evilSvc := &plugin.Plugin{
@@ -268,7 +272,6 @@ func TestSecurityPathTraversalAndGlobalSecretScan(t *testing.T) {
 		t.Fatalf("expected service dest traversal error, got %v", err)
 	}
 
-	// 3. Secret value leaked into a rendered plugin file (e.g. docker-compose.yml) must fail.
 	leakDir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(leakDir, "leak.yml"), []byte("secret_key: [[.Prompt.api_key]]\n"), 0o644)
 	leakPlugin := &plugin.Plugin{
@@ -296,7 +299,7 @@ func TestRegistryPluginWiringFixes(t *testing.T) {
 		Versions:  map[string]string{"plat5": "v0.19.0", "auth": "v0.4.0", "operator": "v0.9.0"},
 	}
 
-	// 1. custom-otlp wires otel.headers when header_name is provided, omits when empty.
+	// 1. custom-otlp wires otel.headers when header_name is provided.
 	otlpWithHdr := mustLoad(t, res, "custom-otlp", plugin.SlotObservability, "", map[string]string{
 		"endpoint":     "https://api.honeycomb.io",
 		"header_name":  "x-honeycomb-team",
@@ -311,8 +314,7 @@ func TestRegistryPluginWiringFixes(t *testing.T) {
 		t.Fatalf("custom-otlp missing otel.headers entry:\n%s", localYML)
 	}
 
-	// 2. custom-authzen wires authorizer.mode in plat5.yml, authorizer.token in plat5.local.yml only when token is set,
-	// AND propagates separator="_" to plat5.yml & identity.yml.
+	// 2. custom-authzen wires authorizer.mode + permission_separator in plat5.yml and AUTHORIZER_URL / AUTHORIZER_TOKEN in .env.local.
 	azWithTok := mustLoad(t, res, "custom-authzen", plugin.SlotAuthorizer, "", map[string]string{
 		"url":       "https://pdp.example.com",
 		"separator": "_",
@@ -323,16 +325,15 @@ func TestRegistryPluginWiringFixes(t *testing.T) {
 		t.Fatalf("custom-authzen with token: %v", err)
 	}
 	p5 := string(findOp(t, plan2, "plat5.yml").Data)
-	loc2 := string(findOp(t, plan2, config.FileName).Data)
-	idYML := string(findOp(t, plan2, "services/identity.yml").Data)
-	if !strings.Contains(p5, "mode: authzen") {
-		t.Fatalf("custom-authzen should set mode: authzen in plat5.yml:\n%s", p5)
+	envLoc := string(findOp(t, plan2, config.DefaultEnvFile).Data)
+	if !strings.Contains(p5, "mode: authzen") || (!strings.Contains(p5, `permission_separator: "_"`) && !strings.Contains(p5, `permission_separator: _`)) {
+		t.Fatalf("custom-authzen should set mode: authzen and permission_separator in plat5.yml:\n%s", p5)
 	}
-	if !strings.Contains(loc2, "token: ${PLAT5_AUTHORIZER_TOKEN}") && !strings.Contains(loc2, `token: "${PLAT5_AUTHORIZER_TOKEN}"`) {
-		t.Fatalf("custom-authzen with token should set authorizer.token in plat5.local.yml:\n%s", loc2)
+	if !strings.Contains(envLoc, "AUTHORIZER_URL=https://pdp.example.com") || !strings.Contains(envLoc, "AUTHORIZER_TOKEN=pdp_secret_token_42") {
+		t.Fatalf("custom-authzen should set AUTHORIZER_URL and AUTHORIZER_TOKEN in .env.local:\n%s", envLoc)
 	}
-	if !strings.Contains(p5, "organization_read") || !strings.Contains(idYML, "organization_read") {
-		t.Fatalf("custom-authzen separator '_' should propagate to plat5.yml and identity.yml:\n%s\n---\n%s", p5, idYML)
+	if !strings.Contains(p5, "organization_read") {
+		t.Fatalf("custom-authzen separator '_' should propagate to plat5.yml:\n%s", p5)
 	}
 
 	azNoTok := mustLoad(t, res, "custom-authzen", plugin.SlotAuthorizer, "", map[string]string{
@@ -343,8 +344,8 @@ func TestRegistryPluginWiringFixes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("custom-authzen without token: %v", err)
 	}
-	if strings.Contains(string(findOp(t, plan3, config.FileName).Data), "PLAT5_AUTHORIZER_TOKEN") {
-		t.Fatalf("custom-authzen without token must not emit token in plat5.local.yml:\n%s", findOp(t, plan3, config.FileName).Data)
+	if strings.Contains(string(findOp(t, plan3, config.DefaultEnvFile).Data), "AUTHORIZER_TOKEN") {
+		t.Fatalf("custom-authzen without token must not emit AUTHORIZER_TOKEN:\n%s", findOp(t, plan3, config.DefaultEnvFile).Data)
 	}
 
 	// 3. github-actions renders control_plane_url when answered.
@@ -388,32 +389,33 @@ func findOp(t *testing.T, plan *Plan, path string) FileOp {
 	return FileOp{}
 }
 
-func TestOperatorAuthorizerOmitsCustomerRoutesAndDualSlotCustomAuthzen(t *testing.T) {
+func TestOperatorAuthorizerPortableAndDualSlotCustomAuthzen(t *testing.T) {
 	res := siblingResolver(t)
 	baseSpec := Spec{
 		ProjectID: "op-authz",
 		Versions:  map[string]string{"plat5": "v0.20.0", "auth": "v0.4.2", "operator": "v0.10.0"},
 	}
 
-	// 1. --operator-authorizer topaz must NOT clobber customer-plane routes.permission_separator.
+	// 1. --operator-authorizer topaz must NOT touch customer plat5.yml permission_separator or leak URL into portable operator.yml.
 	opTopaz := mustLoad(t, res, "topaz", plugin.SlotOperatorAuthorizer, "", nil)
 	plan, err := Build(baseSpec, []*plugin.Plugin{opTopaz}, nil)
 	if err != nil {
 		t.Fatalf("operator-authorizer topaz: %v", err)
 	}
-	localYML := string(findOp(t, plan, config.FileName).Data)
-	if strings.Contains(localYML, "permission_separator") || strings.Contains(localYML, "routes:") {
-		t.Fatalf("operator-authorizer topaz leaked routes into plat5.local.yml:\n%s", localYML)
-	}
-	if strings.Contains(localYML, "authorizer:") {
-		t.Fatalf("operator-authorizer topaz leaked customer authorizer into plat5.local.yml:\n%s", localYML)
+	p5 := string(findOp(t, plan, "plat5.yml").Data)
+	if strings.Contains(p5, "permission_separator") {
+		t.Fatalf("operator-authorizer topaz leaked permission_separator into plat5.yml:\n%s", p5)
 	}
 	opYML := string(findOp(t, plan, "operator.yml").Data)
-	if !strings.Contains(opYML, "http://topaz:9393") {
-		t.Fatalf("operator.yml missing topaz url:\n%s", opYML)
+	if !strings.Contains(opYML, "mode: authzen") || strings.Contains(opYML, "http://topaz:9393") {
+		t.Fatalf("operator.yml should be portable (mode: authzen, no url):\n%s", opYML)
+	}
+	envLoc := string(findOp(t, plan, config.DefaultEnvFile).Data)
+	if !strings.Contains(envLoc, "OPERATOR_AUTHORIZER_URL=http://topaz:9393") {
+		t.Fatalf(".env.local missing OPERATOR_AUTHORIZER_URL:\n%s", envLoc)
 	}
 
-	// 2. Dual-slot custom-authzen uses separate env vars (PLAT5_AUTHORIZER_TOKEN vs OPERATOR_AUTHORIZER_TOKEN).
+	// 2. Dual-slot custom-authzen uses separate env vars (AUTHORIZER_* vs OPERATOR_AUTHORIZER_*).
 	custAuthz := mustLoad(t, res, "custom-authzen", plugin.SlotAuthorizer, "", map[string]string{
 		"url":       "https://customer-pdp.example.com",
 		"separator": ":",
@@ -429,22 +431,19 @@ func TestOperatorAuthorizerOmitsCustomerRoutesAndDualSlotCustomAuthzen(t *testin
 		t.Fatalf("dual custom-authzen: %v", err)
 	}
 	envLocal := string(findOp(t, plan2, config.DefaultEnvFile).Data)
-	if !strings.Contains(envLocal, "PLAT5_AUTHORIZER_TOKEN=cust-secret-token-1111") {
-		t.Fatalf("missing PLAT5_AUTHORIZER_TOKEN in .env.local:\n%s", envLocal)
+	for _, want := range []string{
+		"AUTHORIZER_URL=https://customer-pdp.example.com",
+		"AUTHORIZER_TOKEN=cust-secret-token-1111",
+		"OPERATOR_AUTHORIZER_URL=https://operator-pdp.example.com",
+		"OPERATOR_AUTHORIZER_TOKEN=oper-secret-token-2222",
+	} {
+		if !strings.Contains(envLocal, want) {
+			t.Fatalf("missing %s in .env.local:\n%s", want, envLocal)
+		}
 	}
-	if !strings.Contains(envLocal, "OPERATOR_AUTHORIZER_TOKEN=oper-secret-token-2222") {
-		t.Fatalf("missing OPERATOR_AUTHORIZER_TOKEN in .env.local:\n%s", envLocal)
-	}
-	localYML2 := string(findOp(t, plan2, config.FileName).Data)
-	if !strings.Contains(localYML2, "token: ${PLAT5_AUTHORIZER_TOKEN}") {
-		t.Fatalf("plat5.local.yml missing customer token ref:\n%s", localYML2)
-	}
-	if strings.Contains(localYML2, "permission_separator: \"_\"") || strings.Contains(localYML2, "permission_separator: _") {
-		t.Fatalf("operator-authorizer separator clobbered customer routes:\n%s", localYML2)
-	}
-	opYML2 := string(findOp(t, plan2, "operator.yml").Data)
-	if !strings.Contains(opYML2, "token_env: OPERATOR_AUTHORIZER_TOKEN") {
-		t.Fatalf("operator.yml missing OPERATOR_AUTHORIZER_TOKEN:\n%s", opYML2)
+	p5Dual := string(findOp(t, plan2, "plat5.yml").Data)
+	if strings.Contains(p5Dual, `permission_separator: "_"`) || strings.Contains(p5Dual, `permission_separator: _`) {
+		t.Fatalf("operator-authorizer separator clobbered customer plat5.yml:\n%s", p5Dual)
 	}
 }
 
@@ -477,12 +476,14 @@ func TestDay2AuthorizerSwitchCerbosAndTopaz(t *testing.T) {
 		t.Fatalf("switch cerbos -> topaz failed: %v", err)
 	}
 	p5Topaz := string(findOp(t, toTopaz, "plat5.yml").Data)
-	if strings.Contains(p5Topaz, "roles_property") || strings.Contains(p5Topaz, "creator_role") || strings.Contains(p5Topaz, "bind_creator") {
+	if strings.Contains(p5Topaz, "roles_property") || strings.Contains(p5Topaz, "require_roles") || strings.Contains(p5Topaz, "creator_role") || strings.Contains(p5Topaz, "bind_creator") {
 		t.Fatalf("cerbos -> topaz left stale role fields in plat5.yml:\n%s", p5Topaz)
 	}
-	if !strings.Contains(string(findOp(t, toTopaz, config.FileName).Data), `permission_separator: "_"`) &&
-		!strings.Contains(string(findOp(t, toTopaz, config.FileName).Data), `permission_separator: _`) {
-		t.Fatalf("cerbos -> topaz missing underscore separator in plat5.local.yml:\n%s", string(findOp(t, toTopaz, config.FileName).Data))
+	if !strings.Contains(p5Topaz, `permission_separator: "_"`) && !strings.Contains(p5Topaz, `permission_separator: _`) {
+		t.Fatalf("cerbos -> topaz missing underscore separator in plat5.yml:\n%s", p5Topaz)
+	}
+	if envTopaz := string(findOp(t, toTopaz, config.DefaultEnvFile).Data); !strings.Contains(envTopaz, "AUTHORIZER_URL=http://topaz:9393") {
+		t.Fatalf("cerbos -> topaz did not update AUTHORIZER_URL in .env.local:\n%s", envTopaz)
 	}
 
 	// 2. Start with Topaz, then switch to Cerbos via Day-2 add (must seed roles & clear "_" separator).
@@ -507,15 +508,14 @@ func TestDay2AuthorizerSwitchCerbosAndTopaz(t *testing.T) {
 		t.Fatalf("switch topaz -> cerbos failed: %v", err)
 	}
 	p5Cerbos := string(findOp(t, toCerbos, "plat5.yml").Data)
-	if !strings.Contains(p5Cerbos, "roles_property: cerbos.roles") || !strings.Contains(p5Cerbos, "creator_role: admin") || !strings.Contains(p5Cerbos, "roles:") {
+	if !strings.Contains(p5Cerbos, "roles_property: cerbos.roles") || !strings.Contains(p5Cerbos, "require_roles: true") || !strings.Contains(p5Cerbos, "creator_role: admin") || !strings.Contains(p5Cerbos, "roles:") {
 		t.Fatalf("topaz -> cerbos did not seed default roles:\n%s", p5Cerbos)
 	}
 	if strings.Contains(p5Cerbos, "permissions:") {
 		t.Fatalf("topaz -> cerbos seeded forbidden permissions on roles:\n%s", p5Cerbos)
 	}
-	localCerbos := string(findOp(t, toCerbos, config.FileName).Data)
-	if strings.Contains(localCerbos, "permission_separator") {
-		t.Fatalf("topaz -> cerbos should clear stale underscore permission_separator:\n%s", localCerbos)
+	if strings.Contains(p5Cerbos, "permission_separator") {
+		t.Fatalf("topaz -> cerbos should clear stale underscore permission_separator:\n%s", p5Cerbos)
 	}
 	foundSeedWarn := false
 	for _, w := range toCerbos.Warnings {
@@ -528,7 +528,7 @@ func TestDay2AuthorizerSwitchCerbosAndTopaz(t *testing.T) {
 		t.Fatalf("expected seeded default roles warning, got %v", toCerbos.Warnings)
 	}
 
-	// 3. Even a full-external plugin without explicit roles_property: null must strip stale roles_property.
+	// 3. Even a full-external plugin without explicit roles_property: null must strip stale roles_property & require_roles.
 	customNoRolesProp := &plugin.Plugin{
 		Dir:  t.TempDir(),
 		Slot: plugin.SlotAuthorizer,
@@ -544,9 +544,6 @@ func TestDay2AuthorizerSwitchCerbosAndTopaz(t *testing.T) {
 					"custom_roles": nil,
 					"authorizer":   map[string]any{"mode": "authzen"},
 				},
-				Local: map[string]any{
-					"authorizer": map[string]any{"url": "https://pdp.example.com"},
-				},
 			},
 		},
 	}
@@ -554,8 +551,8 @@ func TestDay2AuthorizerSwitchCerbosAndTopaz(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cerbos -> custom external failed: %v", err)
 	}
-	if p5 := string(findOp(t, toExt, "plat5.yml").Data); strings.Contains(p5, "roles_property") {
-		t.Fatalf("expected roles_property to be stripped in !HasRoles branch:\n%s", p5)
+	if p5 := string(findOp(t, toExt, "plat5.yml").Data); strings.Contains(p5, "roles_property") || strings.Contains(p5, "require_roles") {
+		t.Fatalf("expected roles_property/require_roles to be stripped in !HasRoles branch:\n%s", p5)
 	}
 }
 
@@ -616,7 +613,6 @@ func TestCheckPluginCompatibilityDefaultRBACAndAuthorizerStyle(t *testing.T) {
 		}
 	}
 
-	// On init, unset SlotAuthorizer defaults to plat5-rbac (style rbac).
 	if err := checkPluginCompatibility([]*plugin.Plugin{mkSvc("s1", "plat5-rbac", "")}, true, nil); err != nil {
 		t.Fatalf("unset authorizer should satisfy requires.authorizer=plat5-rbac: %v", err)
 	}
@@ -630,7 +626,6 @@ func TestCheckPluginCompatibilityDefaultRBACAndAuthorizerStyle(t *testing.T) {
 		t.Fatal("unset authorizer should reject requires.authorizer_style=rebac")
 	}
 
-	// Explicit authorizer style matching.
 	if err := checkPluginCompatibility([]*plugin.Plugin{mkAuthz("topaz", "rebac"), mkSvc("s5", "", "rebac")}, true, nil); err != nil {
 		t.Fatalf("topaz should satisfy rebac: %v", err)
 	}
@@ -638,7 +633,6 @@ func TestCheckPluginCompatibilityDefaultRBACAndAuthorizerStyle(t *testing.T) {
 		t.Fatal("topaz should reject requires.authorizer_style=abac")
 	}
 
-	// Day-2 add against existing external-authorizer project rejects rbac requirement.
 	extProj := &ExistingProject{
 		Plat5YML: []byte("kinds: {}\nauthorizer:\n  mode: authzen\n"),
 	}
@@ -650,14 +644,14 @@ func TestCheckPluginCompatibilityDefaultRBACAndAuthorizerStyle(t *testing.T) {
 	}
 }
 
-func TestOperatorAuthorizerFallbackTokenEnvAndCustomOTLPEmptyHeaderValue(t *testing.T) {
+func TestOperatorAuthorizerFallbackAndCustomOTLPEmptyHeaderValue(t *testing.T) {
 	res := siblingResolver(t)
 	baseSpec := Spec{
 		ProjectID: "small-fixes",
 		Versions:  map[string]string{"plat5": "v0.20.0", "auth": "v0.4.2", "operator": "v0.10.0"},
 	}
 
-	// 1. Fallback operator-authorizer with fragments.local.authorizer.token extracts token_env.
+	// 1. Fallback operator-authorizer with no fragments.operator sets portable mode: authzen.
 	fallbackAuthz := &plugin.Plugin{
 		Dir:  t.TempDir(),
 		Slot: plugin.SlotOperatorAuthorizer,
@@ -666,15 +660,6 @@ func TestOperatorAuthorizerFallbackTokenEnvAndCustomOTLPEmptyHeaderValue(t *test
 			Name:        "local-only-pdp",
 			Type:        plugin.TypeAuthorizer,
 			Description: "PDP without fragments.operator",
-			Fragments: plugin.Fragments{
-				Local: map[string]any{
-					"authorizer": map[string]any{
-						"url":     "https://pdp.internal",
-						"timeout": "3s",
-						"token":   "${MY_PDP_TOKEN}",
-					},
-				},
-			},
 		},
 	}
 	plan, err := Build(baseSpec, []*plugin.Plugin{fallbackAuthz}, nil)
@@ -682,8 +667,8 @@ func TestOperatorAuthorizerFallbackTokenEnvAndCustomOTLPEmptyHeaderValue(t *test
 		t.Fatalf("fallback operator-authorizer: %v", err)
 	}
 	opYML := string(findOp(t, plan, "operator.yml").Data)
-	if !strings.Contains(opYML, "token_env: MY_PDP_TOKEN") {
-		t.Fatalf("expected fallback to derive token_env from fragments.local.authorizer.token:\n%s", opYML)
+	if !strings.Contains(opYML, "mode: authzen") {
+		t.Fatalf("expected fallback to enable authzen mode in operator.yml:\n%s", opYML)
 	}
 
 	// 2. custom-otlp with header_name set and header_value empty must omit otel.headers.
@@ -708,7 +693,6 @@ func TestDay2AddOperatorSlotReusesCustomerContainer(t *testing.T) {
 		Versions:  map[string]string{"plat5": "v0.21.0", "auth": "v0.4.2", "operator": "v0.10.0"},
 	}
 
-	// Self-contained test (runs in CI even without sibling ../registry checkout).
 	t.Run("synthetic cerbos day2 operator-authorizer reuses authorizer dir", func(t *testing.T) {
 		plugDir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(plugDir, "docker-compose.yml"), []byte("services:\n  cerbos:\n    image: ghcr.io/cerbos/cerbos:0.51.0\n"), 0o644); err != nil {
@@ -733,13 +717,13 @@ func TestDay2AddOperatorSlotReusesCustomerContainer(t *testing.T) {
 					Fragments: plugin.Fragments{
 						Plat5: map[string]any{
 							"custom_roles": nil,
-							"authorizer":   map[string]any{"mode": "authzen", "roles_property": "cerbos.roles"},
+							"authorizer":   map[string]any{"mode": "authzen", "roles_property": "cerbos.roles", "require_roles": true},
 						},
 						Operator: map[string]any{
-							"authorizer": map[string]any{"mode": "authzen", "url": "http://cerbos:3592", "timeout": "2s"},
+							"authorizer": map[string]any{"mode": "authzen"},
 						},
-						Local: map[string]any{
-							"authorizer": map[string]any{"url": "http://cerbos:3592", "timeout": "2s"},
+						Env: []plugin.EnvEntry{
+							{Name: `[[if eq .Slot "operator-authorizer"]]OPERATOR_AUTHORIZER_URL[[else]]AUTHORIZER_URL[[end]]`, Value: "http://cerbos:3592"},
 						},
 						InfraCompose: "docker-compose.yml",
 					},
@@ -748,7 +732,6 @@ func TestDay2AddOperatorSlotReusesCustomerContainer(t *testing.T) {
 			}
 		}
 
-		// Day 1: init with cerbos in customer authorizer slot.
 		dir := t.TempDir()
 		initPlan, err := Build(baseSpec, []*plugin.Plugin{mkCerbos(plugin.SlotAuthorizer)}, nil)
 		if err != nil {
@@ -757,13 +740,11 @@ func TestDay2AddOperatorSlotReusesCustomerContainer(t *testing.T) {
 		if _, err := initPlan.Apply(dir, false); err != nil {
 			t.Fatalf("Day-1 Apply: %v", err)
 		}
-		// Simulate user customizing a Cerbos policy file.
 		policyPath := filepath.Join(dir, "authorizer", "policies", "resource.yaml")
 		if err := os.WriteFile(policyPath, []byte("# user customized policy\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 
-		// Day 2: add cerbos to operator-authorizer slot.
 		existing, err := LoadExisting(dir)
 		if err != nil {
 			t.Fatalf("LoadExisting: %v", err)
@@ -797,8 +778,12 @@ func TestDay2AddOperatorSlotReusesCustomerContainer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(opBytes), "url: http://cerbos:3592") {
-			t.Fatalf("operator.yml missing cerbos url:\n%s", opBytes)
+		if !strings.Contains(string(opBytes), "mode: authzen") {
+			t.Fatalf("operator.yml missing authzen mode:\n%s", opBytes)
+		}
+		envBytes, _ := os.ReadFile(filepath.Join(dir, config.DefaultEnvFile))
+		if !strings.Contains(string(envBytes), "OPERATOR_AUTHORIZER_URL=http://cerbos:3592") {
+			t.Fatalf(".env.local missing OPERATOR_AUTHORIZER_URL:\n%s", envBytes)
 		}
 		gotPolicy, _ := os.ReadFile(policyPath)
 		if string(gotPolicy) != "# user customized policy\n" {
@@ -806,7 +791,6 @@ func TestDay2AddOperatorSlotReusesCustomerContainer(t *testing.T) {
 		}
 	})
 
-	// Real sibling registry plugins: cerbos+cerbos, keycloak+keycloak, and topaz+cerbos (different plugins must NOT share).
 	t.Run("sibling registry cerbos, keycloak, and topaz+cerbos", func(t *testing.T) {
 		res := siblingResolver(t)
 
@@ -836,8 +820,8 @@ func TestDay2AddOperatorSlotReusesCustomerContainer(t *testing.T) {
 			t.Fatalf("day2 apply keycloak: %v", err)
 		}
 		locKC, _ := os.ReadFile(filepath.Join(dirKC, config.FileName))
-		if !strings.Contains(string(locKC), "operator-console") {
-			t.Fatalf("plat5.local.yml missing operator.idp wiring:\n%s", locKC)
+		if !strings.Contains(string(locKC), "operator_idp_config: ./idp/operator-idp.yml") {
+			t.Fatalf("plat5.local.yml missing operator_idp_config wiring:\n%s", locKC)
 		}
 
 		// 2. topaz in authorizer + Day-2 cerbos in operator-authorizer must stay separate (operator-authorizer/).
@@ -876,28 +860,13 @@ roles:
     permissions: ["*"]
     bindable_at: [organization]
 creator_role: admin
-services:
-  - services/identity.yml
-`
-	identityYML := `identity:
-  url: http://identity:3000
-  scopes:
-    organization:
-      routes:
-        - path: /
-          methods: [GET]
-          permissions: [organization:read]
+identity: true
+audit: true
 `
 	mkExample := func(t *testing.T, localYML string) string {
 		t.Helper()
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, "plat5.yml"), []byte(plat5YML), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(filepath.Join(dir, "services"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "services", "identity.yml"), []byte(identityYML), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if localYML != "" {

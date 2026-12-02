@@ -31,8 +31,9 @@ To avoid growing hardcoded modules in the CLI for every third-party tool, local 
 `plat5 start` discovers which project services must join the `plat5` network by reading hostnames referenced in:
 
 - `plat5.yml` (`services.*.url`)
-- `operator.yml` (`authorizer.url` and `services.*.url`)
-- `plat5.local.yml` (`authorizer.url`, `idp.jwks_uri`, `operator.idp.jwks_uri`, and `otel.endpoint`)
+- `operator.yml` (`services.*.url`, `services.*.internal_url`)
+- `idp_config` / `operator_idp_config` (`issuers[].jwks_uri`, `issuers[].issuer`)
+- `.env.local` (`AUTHORIZER_URL`, `OPERATOR_AUTHORIZER_URL`) and `plat5.local.yml` (`otel.endpoint`)
 
 Any project-owned container referenced by one of those URLs is automatically reachable from Plat5's gateways without modifying the CLI. Inside the `plat5` network, services are addressed by container name (`http://billing:3000`, `http://api:3000`), so multiple slices can listen on the same internal port without colliding.
 
@@ -78,21 +79,20 @@ Both `plat5 init` and `plat5 add` execute the same six stages. Stages 1–5 perf
                   e. service (0..N)   → copy/render each service dir + services/<name>.yml with Kinds & separator
                   f. consoles         → copy/render consoles from finalized Kinds + ManagesRoles, wire origins
                   g. ci / deploy      → render additive workflows, overlays, deploy files
-                  h. routegen.Generate → synthesize services/identity.yml + services/audit.yml
-                  i. hygiene          → assemble .env.example, .env.local, .gitignore
-5. Validate   Run plat5yml.Config.Validate() on the assembled plat5.yml + services/*.yml
-              (verifying schema rules, referenced kinds, and cross-service route overlaps),
-              plus validate plat5.local.yml and operator.yml in memory.
+                  h. hygiene          → assemble .env.example, .env.local, .gitignore
+5. Validate   Run plat5/pkg/config ParseAndCheck on the assembled plat5.yml + services/*.yml
+              (verifying schema rules, built-in identity/audit route expansion, wrap precedence,
+              and cross-service route overlaps), plus validate idp_config and plat5.local.yml.
 6. Emit       Apply the Plan to disk (refusing unexpected overwrites unless --force),
               writing .env.local with mode 0600, and print the reproducible CLI command.
 ```
 
-### Why `routegen.Generate` runs after services
+### Declarative built-in routes (`identity: true` & `audit: true`)
 
-Running `routegen.Generate` after `authorizer` and all `service` templates guarantees two things automatically:
+Built-in `identity` and `audit` routes are declared directly in `plat5.yml` (`identity: true`, `audit: true`) and expanded natively by `control-plane` (and validated offline by `plat5/pkg/config`). There are no generated `services/identity.yml` or `services/audit.yml` files to maintain:
 
-- **Permission separator adaptation:** If an authorizer declares `capabilities.permission_separator: "_"` (e.g. Topaz, which forbids `:`), `services/identity.yml`, `services/audit.yml`, and every `[[.Perm "billing" "read"]]` in `services/*.yml` and `plat5.yml` use `_` consistently, and `routes.permission_separator: "_"` is written to `plat5.local.yml`.
-- **Claimed-route deduplication:** If a service plugin wraps a lifecycle route such as `POST /orgs`, `routegen.Generate` omits it from `services/identity.yml` automatically.
+- **Permission separator adaptation:** Top-level `permission_separator` in `plat5.yml` (e.g. `"_"` for Topaz) governs built-in `identity`/`audit` route permissions alongside rendered `services/*.yml`.
+- **Automatic wrap precedence:** If a user service file declares a route on the same method + path as a built-in `identity` or `audit` route (e.g. wrapping `POST /orgs`), the user service automatically takes precedence without manual excludes or regeneration.
 
 ## Secret hygiene
 

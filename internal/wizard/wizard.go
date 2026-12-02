@@ -251,7 +251,7 @@ func (m Model) choicesFor(s stepID) []choice {
 		return out
 	case stepAuth:
 		out := fromCat(plugin.TypeIdP)
-		out = append(out, choice{ID: "none", Label: "none", Description: "No local Auth (configure idp: in plat5.local.yml yourself)"})
+		out = append(out, choice{ID: "none", Label: "none", Description: "No local Auth (configure idp_config: in plat5.local.yml yourself)"})
 		return out
 	case stepAuthZ:
 		return fromCat(plugin.TypeAuthorizer)
@@ -270,7 +270,7 @@ func (m Model) choicesFor(s stepID) []choice {
 		}
 	case stepOperatorAuth:
 		out := fromCat(plugin.TypeIdP)
-		out = append(out, choice{ID: "none", Label: "none", Description: "No local operator Auth (configure operator.idp: yourself)"})
+		out = append(out, choice{ID: "none", Label: "none", Description: "No local operator Auth (configure operator_idp_config: yourself)"})
 		return out
 	case stepOperatorAuthZ:
 		out := []choice{{ID: "disabled", Label: "disabled", Description: "Allow all authenticated operators in local dev"}}

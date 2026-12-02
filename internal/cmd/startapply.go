@@ -11,15 +11,15 @@ import (
 	"github.com/plat5dev/cli/internal/config"
 	"github.com/plat5dev/cli/internal/controlplane"
 	"github.com/plat5dev/cli/internal/devseed"
-	"github.com/plat5dev/cli/internal/plat5yml"
+	plat5cfg "github.com/plat5dev/plat5/pkg/config"
 	"gopkg.in/yaml.v3"
 )
 
 // applyForStart applies an already-loaded plat5.yml as plat5 apply does,
 // without the prompt: start is not interactive. The first apply, against
 // revision 0, prints only the summary: the whole config is new. A blocked plan
-// is printed and refused. Then it reports where the gateway's replicas stand.
-func applyForStart(client *controlplane.Client, cfg *plat5yml.Config, w io.Writer) error {
+// is printed and refused. Then it reports where gateway and identity replicas stand.
+func applyForStart(client *controlplane.Client, cfg *plat5cfg.LoadedConfig, w io.Writer) error {
 	p, err := client.DryRun(cfg.Flat)
 	if err != nil {
 		return explain(cfg, err)
@@ -64,9 +64,9 @@ func rootKinds(flat map[string]any) []devseed.RootKind {
 }
 
 // collectURLHosts discovers container hostnames across plat5.yml (services.*.url),
-// operator.yml (services.*.url, authorizer.url), and plat5.local.yml
-// (authorizer.url, idp.jwks_uri, operator.idp.jwks_uri, otel.endpoint),
-// sorted and deduplicated.
+// operator.yml (services.*.url), idp_config / operator_idp_config (jwks_uri, issuer),
+// and .env.local (AUTHORIZER_URL, OPERATOR_AUTHORIZER_URL, AUTH_JWKS_URI,
+// OPERATOR_AUTH_JWKS_URI, otel.endpoint), sorted and deduplicated.
 func collectURLHosts(flat map[string]any, cfg config.Resolved) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -84,10 +84,9 @@ func collectURLHosts(flat map[string]any, cfg config.Resolved) []string {
 			svc, _ := raw.(map[string]any)
 			s, _ := svc["url"].(string)
 			add(s)
-		}
-		if authz, ok := doc["authorizer"].(map[string]any); ok {
-			s, _ := authz["url"].(string)
-			add(s)
+			if iu, _ := svc["internal_url"].(string); iu != "" {
+				add(iu)
+			}
 		}
 	}
 	addMapURLs(flat)
@@ -99,9 +98,24 @@ func collectURLHosts(flat map[string]any, cfg config.Resolved) []string {
 			}
 		}
 	}
-	add(cfg.Authorizer.URL)
-	add(cfg.IdP.JWKSURI)
-	add(cfg.OperatorIdP.JWKSURI)
+	for _, idpPath := range []string{cfg.IdPConfig, cfg.OperatorIdPConfig} {
+		if idpPath == "" {
+			continue
+		}
+		if idpCfg, err := plat5cfg.LoadIDPConfigFile(idpPath); err == nil {
+			for _, iss := range idpCfg.Issuers {
+				add(iss.JWKSURI)
+				add(iss.Issuer)
+			}
+		}
+	}
+	for _, envKey := range []string{
+		"AUTHORIZER_URL", "OPERATOR_AUTHORIZER_URL",
+		"AUTH_JWKS_URI", "AUTH_ISSUER",
+		"OPERATOR_AUTH_JWKS_URI", "OPERATOR_AUTH_ISSUER",
+	} {
+		add(cfg.Env[envKey])
+	}
 	add(cfg.OtelEndpoint)
 	sort.Strings(out)
 	return out

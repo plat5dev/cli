@@ -5,7 +5,6 @@ package stack
 
 import (
 	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -25,6 +24,9 @@ import (
 
 // themeContainerPath is where the override mounts the sign-in theme.
 const themeContainerPath = "/config/theme.json"
+
+// idpConfigContainerPath is where the override mounts IDP_CONFIG_FILE (idp.yml).
+const idpConfigContainerPath = "/config/idp.yml"
 
 // operatorConfigPath is where the override mounts operator.yml, the
 // operator gateway's CONFIG_FILE.
@@ -59,8 +61,8 @@ func New(cfg config.Resolved, exclude []string) (*Stack, error) {
 			mods = append(mods, m)
 		}
 	}
-	if !contains(mods, config.ModuleAuth) && cfg.IdP.Issuer == "" {
-		return nil, fmt.Errorf("-x auth: the gateway needs an IdP; set idp: in plat5.local.yml and turn modules.auth off")
+	if !contains(mods, config.ModuleAuth) && !cfg.HasExternalIdP() {
+		return nil, fmt.Errorf("-x auth: the gateway needs an IdP; set idp_config: in %s (or AUTH_ISSUER and AUTH_ALLOWED_AUDIENCES in %s) and turn modules.auth off", config.FileName, config.DefaultEnvFile)
 	}
 	dir, err := state.Dir(cfg.ProjectID)
 	if err != nil {
@@ -73,9 +75,10 @@ func New(cfg config.Resolved, exclude []string) (*Stack, error) {
 func (s *Stack) Has(module string) bool { return contains(s.Modules, module) }
 
 // HasLocalOperatorAuth reports whether the stack runs the embedded operator-auth
-// container (false when operator is off, operator.auth is false, or operator.idp configures an external IdP).
+// container (false when operator is off, operator.auth is false, or
+// operator_idp_config configures an external IdP).
 func (s *Stack) HasLocalOperatorAuth() bool {
-	return s.Has(config.ModuleOperator) && s.Config.OperatorLocalAuth && !s.Config.OperatorIdP.AnySet()
+	return s.Has(config.ModuleOperator) && s.Config.OperatorLocalAuth && s.Config.OperatorIdPConfig == ""
 }
 
 // HasLocalLGTM reports whether the stack runs the embedded Grafana/LGTM container
@@ -92,6 +95,22 @@ func (s *Stack) Prepare() error {
 	if err := config.CheckFile("auth.theme_file", s.Config.Auth.ThemeFile); err != nil {
 		return err
 	}
+	if !s.Has(config.ModuleAuth) && s.Config.IdPConfig != "" {
+		if err := config.CheckFile("idp_config", s.Config.IdPConfig); err != nil {
+			return err
+		}
+		if _, err := s.Config.LoadIdPConfig(); err != nil {
+			return err
+		}
+	}
+	if s.Has(config.ModuleOperator) && s.Config.OperatorIdPConfig != "" {
+		if err := config.CheckFile("operator_idp_config", s.Config.OperatorIdPConfig); err != nil {
+			return err
+		}
+		if _, err := s.Config.LoadOperatorIdPConfig(); err != nil {
+			return err
+		}
+	}
 	for _, p := range s.Config.ComposeOverrides {
 		if err := config.CheckFile("compose_overrides", p); err != nil {
 			return err
@@ -104,11 +123,6 @@ func (s *Stack) Prepare() error {
 	}
 	if s.HasLocalOperatorAuth() {
 		if err := writeTheme(filepath.Join(s.Dir, "operator-auth-theme.json"), s.operatorAuthTitle(), operatorPlane); err != nil {
-			return err
-		}
-	}
-	if s.Config.Gateway.UpstreamSigning {
-		if _, _, err := s.ensureSigningKey(); err != nil {
 			return err
 		}
 	}
@@ -173,9 +187,7 @@ func (s *Stack) AppRunner() *compose.Runner {
 }
 
 // AppRunnerFor is docker compose for an app compose file: plat5.local.yml's, or
-// the one an earlier start ran. The app is its own compose project, named after
-// the project id, so two folders with different ids never share its containers,
-// volumes or images.
+// the one an earlier start ran.
 func (s *Stack) AppRunnerFor(file string) compose.Runner {
 	return compose.Runner{
 		Dir:         filepath.Dir(file),
@@ -215,8 +227,7 @@ func (s *Stack) Ports() map[ports.Name]int {
 }
 
 // CheckOperator says whether the project has what the operator module runs: the
-// config file (valid YAML with services: or control_plane:), and the operator
-// console's compose file if it names one. Nil without the module.
+// portable operator.yml config file and the operator console compose file if set.
 func (s *Stack) CheckOperator() error {
 	if !s.Has(config.ModuleOperator) {
 		return nil
@@ -243,10 +254,15 @@ func checkOperatorConfigYAML(path string) error {
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return err
 	}
-	_, hasServices := doc["services"]
-	_, hasCP := doc["control_plane"]
-	if !hasServices && !hasCP {
-		return fmt.Errorf("must set services: or control_plane:")
+	if _, hasCP := doc["control_plane"]; hasCP {
+		return fmt.Errorf("control_plane: was removed from portable operator.yml; set CONTROL_PLANE_URL in environment instead")
+	}
+	if rawAuthz, ok := doc["authorizer"].(map[string]any); ok {
+		for _, removed := range []string{"url", "timeout", "token_env"} {
+			if _, exists := rawAuthz[removed]; exists {
+				return fmt.Errorf("authorizer.%s was removed from portable operator.yml; set OPERATOR_AUTHORIZER_URL / OPERATOR_AUTHORIZER_TIMEOUT / OPERATOR_AUTHORIZER_TOKEN in %s", removed, config.DefaultEnvFile)
+			}
+		}
 	}
 	if raw, ok := doc["services"]; ok && raw != nil {
 		services, ok := raw.(map[string]any)
@@ -254,12 +270,8 @@ func checkOperatorConfigYAML(path string) error {
 			return fmt.Errorf("services must be a mapping")
 		}
 		for name, entry := range services {
-			svc, ok := entry.(map[string]any)
-			if !ok {
+			if _, ok := entry.(map[string]any); !ok {
 				return fmt.Errorf("services.%s must be a mapping", name)
-			}
-			if u, _ := svc["url"].(string); strings.TrimSpace(u) == "" && !hasCP {
-				return fmt.Errorf("services.%s.url is required when control_plane is not set", name)
 			}
 		}
 	}
@@ -299,7 +311,7 @@ func (s *Stack) RunsOperatorConsole() bool {
 
 // SkippedAppServices is the app's services start leaves out this run: the
 // operator console's, which the app's compose file includes, when the operator
-// module doesn't run. The console's folder stays; it just doesn't run.
+// module doesn't run.
 func (s *Stack) SkippedAppServices() ([]string, error) {
 	c := s.Config
 	if c.OperatorConsole == "" || s.Has(config.ModuleOperator) {
@@ -334,19 +346,28 @@ func (s *Stack) OtelEndpoint() string {
 func (s *Stack) Env() []string {
 	c := s.Config
 	env := map[string]string{}
-	// Seed with .env.local entries first so Plat5-managed keys always win on conflict.
+	// Seed with .env.local entries first so standard container env vars
+	// (SECRET_BRAND, AUTHORIZER_*, OPERATOR_AUTHORIZER_*, AUDIT_MODE, etc.)
+	// flow straight into containers without a bespoke local YAML mirror.
 	for k, v := range c.Env {
-		env[k] = v
+		if pv, ok := os.LookupEnv(k); ok && pv != "" {
+			env[k] = pv
+		} else {
+			env[k] = v
+		}
+	}
+	if strings.TrimSpace(env["SECRET_BRAND"]) == "" {
+		env["SECRET_BRAND"] = config.DefaultSecretBrand
 	}
 	for k, v := range map[string]string{
 		"ADMIN_TOKEN":                 c.AdminToken,
-		"SECRET_BRAND":                c.SecretBrand,
 		"OTEL_EXPORTER_OTLP_ENDPOINT": s.OtelEndpoint(),
 
-		"AUTH_DISPLAY_NAME": s.authTitle(),
-		"AUTH_CLIENTS":      strings.Join(c.AuthClients(), ","),
-		"AUTH_ORIGINS":      strings.Join(c.AuthOrigins(), ","),
-		"AUTH_DEV_USERS":    config.DevEmail + ":" + config.DevPassword,
+		"AUTH_DISPLAY_NAME":  s.authTitle(),
+		"AUTH_CLIENTS":       strings.Join(c.AuthClients(), ","),
+		"AUTH_ORIGINS":       strings.Join(c.AuthOrigins(), ","),
+		"AUTH_REDIRECT_URIS": strings.Join(c.AuthRedirectURIs(), ","),
+		"AUTH_DEV_USERS":     config.DevEmail + ":" + config.DevPassword,
 
 		"OPERATOR_AUTH_DISPLAY_NAME": s.operatorAuthTitle(),
 		"OPERATOR_ORIGINS":           strings.Join(c.OperatorOrigins(), ","),
@@ -354,17 +375,9 @@ func (s *Stack) Env() []string {
 		"OPERATOR_DEV_USERS":         config.OperatorEmail + ":" + config.DevPassword,
 
 		"CORS_ALLOWED_ORIGINS": strings.Join(c.GatewayCORSOrigins(), ","),
-		"CORS_ALLOWED_HEADERS": strings.Join(c.GatewayCORSHeaders(), ","),
-
-		"AUTHORIZER_URL":                c.Authorizer.URL,
-		"AUTHORIZER_TOKEN":              c.Authorizer.Token,
-		"AUTHORIZER_TIMEOUT":            c.Authorizer.Timeout,
-		"AUTHORIZER_CACHE_TTL":          c.Authorizer.CacheTTL,
-		"AUTHORIZER_NEGATIVE_CACHE_TTL": c.Authorizer.NegativeCacheTTL,
 	} {
 		env[k] = v
 	}
-	env["AUTH_REDIRECT_URIS"] = strings.Join(c.AuthRedirectURIs(), ",")
 
 	// Remote OTLP endpoint and headers for alloy-only mode.
 	if s.Has(config.ModuleObservability) && c.ObservabilityMode == config.ObservabilityAlloyOnly {
@@ -378,36 +391,6 @@ func (s *Stack) Env() []string {
 		}
 	}
 
-	// The gateway's IdP: local Auth, or the project's own.
-	if s.Has(config.ModuleAuth) {
-		env["IDP_ISSUER"] = c.URL(ports.Auth)
-		env["IDP_JWKS_URI"] = "http://auth:5000/.well-known/jwks.json"
-		env["IDP_AUDIENCES"] = strings.Join(c.AuthClients(), ",")
-		env["IDP_SUBJECT_CLAIM"] = "sub"
-		env["IDP_NAME_CLAIMS"] = config.DefaultIdPNameClaims
-	} else {
-		env["IDP_ISSUER"] = c.IdP.Issuer
-		env["IDP_JWKS_URI"] = c.IdP.JWKSURI
-		env["IDP_AUDIENCES"] = strings.Join(c.IdP.Audiences, ",")
-		env["IDP_SUBJECT_CLAIM"] = firstNonEmpty(c.IdP.SubjectClaim, "sub")
-		env["IDP_NAME_CLAIMS"] = c.IdP.NameClaimsEnv()
-	}
-
-	// The operator gateway's IdP: local operator-auth, or operator.idp.
-	if c.OperatorIdP.AnySet() {
-		env["OPERATOR_AUTH_ISSUER"] = c.OperatorIdP.Issuer
-		env["OPERATOR_AUTH_JWKS_URI"] = c.OperatorIdP.JWKSURI
-		env["OPERATOR_AUTH_AUDIENCES"] = strings.Join(c.OperatorIdP.Audiences, ",")
-		env["OPERATOR_AUTH_ID_CLAIM"] = firstNonEmpty(c.OperatorIdP.OperatorIDClaim, config.DefaultOperatorIDClaim)
-		env["OPERATOR_AUTH_EMAIL_CLAIM"] = firstNonEmpty(c.OperatorIdP.OperatorEmailClaim, config.DefaultOperatorEmailClaim)
-	} else {
-		env["OPERATOR_AUTH_ISSUER"] = c.URL(ports.OperatorAuth)
-		env["OPERATOR_AUTH_JWKS_URI"] = "http://operator-auth:5000/.well-known/jwks.json"
-		env["OPERATOR_AUTH_AUDIENCES"] = config.OperatorClient
-		env["OPERATOR_AUTH_ID_CLAIM"] = config.DefaultOperatorIDClaim
-		env["OPERATOR_AUTH_EMAIL_CLAIM"] = config.DefaultOperatorEmailClaim
-	}
-
 	for key, name := range map[string]string{
 		config.VersionPlat5:    "PLAT5_VERSION",
 		config.VersionAuth:     "AUTH_VERSION",
@@ -415,8 +398,6 @@ func (s *Stack) Env() []string {
 	} {
 		v := c.Versions[key]
 		if c.Source[key] != "" {
-			// Built from a checkout: the override replaces the image. The pin only
-			// has to be non-empty for the files to interpolate.
 			v = "source"
 		}
 		env[name] = v
@@ -428,57 +409,96 @@ func (s *Stack) Env() []string {
 }
 
 // AppEnv is what the app's compose file can use: where Plat5 is, for the browser
-// and for containers. The template contract (cli README) names these.
+// and for containers.
 func (s *Stack) AppEnv() []string {
 	c := s.Config
 	env := map[string]string{}
-	// Seed with .env.local entries so project slices/infra receive local secrets.
 	for k, v := range c.Env {
-		env[k] = v
+		if pv, ok := os.LookupEnv(k); ok && pv != "" {
+			env[k] = pv
+		} else {
+			env[k] = v
+		}
 	}
+	setDefault := func(k, v string) {
+		if strings.TrimSpace(env[k]) == "" {
+			env[k] = v
+		}
+	}
+
 	otel := c.OtelEndpoint
 	otelHeaders := c.OtelHeadersEnv()
 	if s.Has(config.ModuleObservability) {
 		otel = fmt.Sprintf("http://host.docker.internal:%d", c.Ports[ports.OTLPHTTP])
 		otelHeaders = ""
 	}
-	for k, v := range map[string]string{
-		"PLAT5_GATEWAY_URL":           c.GatewayURL(),
-		"PLAT5_AUTH_URL":              "",
-		"PLAT5_AUTH_CLIENT_ID":        config.DefaultAuthClient,
-		"PLAT5_AUTH_AUDIENCE":         "",
-		"PLAT5_AUTH_SUBJECT_CLAIM":    "sub",
-		"OTEL_EXPORTER_OTLP_ENDPOINT": otel,
-		"OTEL_EXPORTER_OTLP_HEADERS":  otelHeaders,
-		// The operator module, for the operator console.
-		"PLAT5_OPERATOR_URL":       c.URL(ports.Operator),
-		"PLAT5_OPERATOR_AUTH_URL":  c.URL(ports.OperatorAuth),
-		"PLAT5_OPERATOR_CLIENT_ID": config.OperatorClient,
-		"PLAT5_OPERATOR_AUDIENCE":  "",
-	} {
-		env[k] = v
-	}
+	env["PLAT5_GATEWAY_URL"] = c.GatewayURL()
+	env["OTEL_EXPORTER_OTLP_ENDPOINT"] = otel
+	env["OTEL_EXPORTER_OTLP_HEADERS"] = otelHeaders
+	env["PLAT5_OPERATOR_URL"] = c.URL(ports.Operator)
+
 	if s.Has(config.ModuleAuth) {
 		env["PLAT5_AUTH_URL"] = c.URL(ports.Auth)
+		env["PLAT5_AUTH_CLIENT_ID"] = config.DefaultAuthClient
+		env["PLAT5_AUTH_AUDIENCE"] = ""
+		env["PLAT5_AUTH_SUBJECT_CLAIM"] = "sub"
 	} else {
-		env["PLAT5_AUTH_URL"] = c.IdP.Issuer
-		env["PLAT5_AUTH_CLIENT_ID"] = c.IdP.ClientID
-		env["PLAT5_AUTH_AUDIENCE"] = firstNonWildcard(c.IdP.Audiences)
-		env["PLAT5_AUTH_SUBJECT_CLAIM"] = firstNonEmpty(c.IdP.SubjectClaim, "sub")
+		var issuer, aud, subClaim string
+		if idpCfg, err := c.LoadIdPConfig(); err == nil && idpCfg != nil && len(idpCfg.Issuers) > 0 {
+			iss := idpCfg.Issuers[0]
+			issuer = iss.Issuer
+			aud = firstNonWildcard(iss.Audiences)
+			subClaim = iss.EffectiveSubjectClaim()
+		} else {
+			issuer = strings.TrimSpace(c.Env["AUTH_ISSUER"])
+			aud = firstNonWildcard(splitCSV(c.Env["AUTH_ALLOWED_AUDIENCES"]))
+			subClaim = firstNonEmpty(strings.TrimSpace(c.Env["AUTH_SUBJECT_CLAIM"]), "sub")
+		}
+		setDefault("PLAT5_AUTH_URL", issuer)
+		setDefault("PLAT5_AUTH_CLIENT_ID", "")
+		setDefault("PLAT5_AUTH_AUDIENCE", aud)
+		setDefault("PLAT5_AUTH_SUBJECT_CLAIM", subClaim)
 	}
-	if c.OperatorIdP.AnySet() {
-		env["PLAT5_OPERATOR_AUTH_URL"] = c.OperatorIdP.Issuer
-		env["PLAT5_OPERATOR_CLIENT_ID"] = c.OperatorIdP.ClientID
-		env["PLAT5_OPERATOR_AUDIENCE"] = firstNonWildcard(c.OperatorIdP.Audiences)
-	} else if !s.HasLocalOperatorAuth() {
+
+	if s.HasLocalOperatorAuth() {
+		env["PLAT5_OPERATOR_AUTH_URL"] = c.URL(ports.OperatorAuth)
+		env["PLAT5_OPERATOR_CLIENT_ID"] = config.OperatorClient
+		env["PLAT5_OPERATOR_AUDIENCE"] = ""
+	} else if s.Has(config.ModuleOperator) {
+		var issuer, aud string
+		if opCfg, err := c.LoadOperatorIdPConfig(); err == nil && opCfg != nil && len(opCfg.Issuers) > 0 {
+			iss := opCfg.Issuers[0]
+			issuer = iss.Issuer
+			aud = firstNonWildcard(iss.Audiences)
+		} else {
+			issuer = strings.TrimSpace(c.Env["OPERATOR_AUTH_ISSUER"])
+			aud = firstNonWildcard(splitCSV(c.Env["OPERATOR_AUTH_AUDIENCES"]))
+		}
+		setDefault("PLAT5_OPERATOR_AUTH_URL", issuer)
+		setDefault("PLAT5_OPERATOR_CLIENT_ID", "")
+		setDefault("PLAT5_OPERATOR_AUDIENCE", aud)
+	} else {
 		env["PLAT5_OPERATOR_AUTH_URL"] = ""
+		env["PLAT5_OPERATOR_CLIENT_ID"] = ""
+		env["PLAT5_OPERATOR_AUDIENCE"] = ""
 	}
-	if c.Gateway.UpstreamSigning {
-		if _, pub, err := s.ensureSigningKey(); err == nil {
-			env["PLAT5_UPSTREAM_SIGNING_PUBLIC_KEY"] = pub
+
+	if seed := strings.TrimSpace(c.Env["UPSTREAM_SIGNING_KEY"]); seed != "" {
+		if pub := deriveEd25519Pub(seed); pub != "" {
+			setDefault("PLAT5_UPSTREAM_SIGNING_PUBLIC_KEY", pub)
 		}
 	}
 	return sortedEnv(env)
+}
+
+func deriveEd25519Pub(seedB64 string) string {
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(seedB64))
+	if err != nil || len(raw) != ed25519.SeedSize {
+		return ""
+	}
+	priv := ed25519.NewKeyFromSeed(raw)
+	pub := priv.Public().(ed25519.PublicKey)
+	return base64.RawURLEncoding.EncodeToString(pub)
 }
 
 func firstNonWildcard(list []string) string {
@@ -490,33 +510,14 @@ func firstNonWildcard(list []string) string {
 	return ""
 }
 
-// ensureSigningKey returns the project's persistent local Ed25519 upstream
-// signing seed and public key (base64url without padding), creating one on
-// first use.
-func (s *Stack) ensureSigningKey() (seedB64, pubB64 string, err error) {
-	p := filepath.Join(s.Dir, "upstream-signing.key")
-	if data, err := os.ReadFile(p); err == nil {
-		seedStr := strings.TrimSpace(string(data))
-		if raw, err := base64.RawURLEncoding.DecodeString(seedStr); err == nil && len(raw) == ed25519.SeedSize {
-			priv := ed25519.NewKeyFromSeed(raw)
-			pub := priv.Public().(ed25519.PublicKey)
-			return seedStr, base64.RawURLEncoding.EncodeToString(pub), nil
+func splitCSV(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if s := strings.TrimSpace(part); s != "" {
+			out = append(out, s)
 		}
 	}
-	var seed [ed25519.SeedSize]byte
-	if _, err := rand.Read(seed[:]); err != nil {
-		return "", "", fmt.Errorf("generate upstream signing key: %w", err)
-	}
-	seedStr := base64.RawURLEncoding.EncodeToString(seed[:])
-	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
-		return "", "", err
-	}
-	if err := os.WriteFile(p, []byte(seedStr+"\n"), 0o600); err != nil {
-		return "", "", err
-	}
-	priv := ed25519.NewKeyFromSeed(seed[:])
-	pub := priv.Public().(ed25519.PublicKey)
-	return seedStr, base64.RawURLEncoding.EncodeToString(pub), nil
+	return out
 }
 
 // authTitle is the sign-in page's title: the project's.
@@ -552,6 +553,7 @@ func (s *Stack) override() string {
 		o.volumes = append(o.volumes, host+":"+container+":ro")
 	}
 
+	// Gateway IdP wiring: mutually exclusive between IDP_CONFIG_FILE and single-issuer AUTH_*.
 	if s.Has(config.ModuleAuth) {
 		theme := c.Auth.ThemeFile
 		if theme == "" {
@@ -559,30 +561,83 @@ func (s *Stack) override() string {
 		}
 		get("auth").env["AUTH_THEME_FILE"] = themeContainerPath
 		mount("auth", theme, themeContainerPath)
+
+		gw := get("gateway")
+		gw.env["AUTH_ISSUER"] = c.URL(ports.Auth)
+		gw.env["AUTH_JWKS_URI"] = "http://auth:5000/.well-known/jwks.json"
+		gw.env["AUTH_ALLOWED_AUDIENCES"] = strings.Join(c.AuthClients(), ",")
+		gw.env["AUTH_SUBJECT_CLAIM"] = "sub"
+		gw.env["AUTH_NAME_CLAIMS"] = config.DefaultIdPNameClaims
+		if v := strings.TrimSpace(c.Env["AUTH_SCOPE_CLAIM"]); v != "" {
+			gw.env["AUTH_SCOPE_CLAIM"] = v
+		}
+	} else if c.IdPConfig != "" {
+		mount("gateway", c.IdPConfig, idpConfigContainerPath)
+		get("gateway").env["IDP_CONFIG_FILE"] = idpConfigContainerPath
+		if data, err := os.ReadFile(c.IdPConfig); err == nil {
+			get("gateway").labels["dev.plat5.idp-config-sha256"] = fmt.Sprintf("%x", sha256.Sum256(data))
+		}
+	} else {
+		gw := get("gateway")
+		for _, k := range []string{
+			"AUTH_ISSUER", "AUTH_JWKS_URI", "AUTH_ALLOWED_AUDIENCES",
+			"AUTH_SUBJECT_CLAIM", "AUTH_NAME_CLAIMS",
+			"AUTH_EMAIL_CLAIM", "AUTH_EMAIL_VERIFIED_CLAIM", "AUTH_TRUST_EMAIL_CLAIM",
+			"AUTH_SCOPE_CLAIM",
+		} {
+			if v, ok := c.Env[k]; ok {
+				gw.env[k] = v
+			}
+		}
 	}
-	var opAuthzURL string
+
 	if s.Has(config.ModuleOperator) {
+		op := get("operator")
 		if s.HasLocalOperatorAuth() {
 			get("operator-auth").env["AUTH_THEME_FILE"] = themeContainerPath
 			mount("operator-auth", filepath.Join(s.Dir, "operator-auth-theme.json"), themeContainerPath)
+
+			op.env["AUTH_ISSUER"] = c.URL(ports.OperatorAuth)
+			op.env["AUTH_JWKS_URI"] = "http://operator-auth:5000/.well-known/jwks.json"
+			op.env["AUTH_ALLOWED_AUDIENCES"] = config.OperatorClient
+			op.env["AUTH_OPERATOR_ID_CLAIM"] = "sub"
+			op.env["AUTH_OPERATOR_EMAIL_CLAIM"] = "email"
+		} else if c.OperatorIdPConfig != "" {
+			mount("operator", c.OperatorIdPConfig, idpConfigContainerPath)
+			op.env["IDP_CONFIG_FILE"] = idpConfigContainerPath
+			if data, err := os.ReadFile(c.OperatorIdPConfig); err == nil {
+				op.labels["dev.plat5.operator-idp-config-sha256"] = fmt.Sprintf("%x", sha256.Sum256(data))
+			}
+		} else {
+			for envKey, containerKey := range map[string]string{
+				"OPERATOR_AUTH_ISSUER":      "AUTH_ISSUER",
+				"OPERATOR_AUTH_JWKS_URI":    "AUTH_JWKS_URI",
+				"OPERATOR_AUTH_AUDIENCES":   "AUTH_ALLOWED_AUDIENCES",
+				"OPERATOR_AUTH_ID_CLAIM":    "AUTH_OPERATOR_ID_CLAIM",
+				"OPERATOR_AUTH_EMAIL_CLAIM": "AUTH_OPERATOR_EMAIL_CLAIM",
+			} {
+				if v := strings.TrimSpace(c.Env[envKey]); v != "" {
+					op.env[containerKey] = v
+				}
+			}
 		}
+
 		if c.OperatorConfig != "" {
 			mount("operator", c.OperatorConfig, operatorConfigPath)
 			// The gateway reads its config at boot: a changed file recreates it.
 			if data, err := os.ReadFile(c.OperatorConfig); err == nil {
-				get("operator").labels["dev.plat5.operator-config-sha256"] = fmt.Sprintf("%x", sha256.Sum256(data))
-				var tokenEnv string
-				opAuthzURL, tokenEnv = operatorAuthorizerConfig(data)
-				if tokenEnv != "" {
-					if val, ok := os.LookupEnv(tokenEnv); ok && val != "" {
-						get("operator").env[tokenEnv] = val
-					} else if val, ok := c.Env[tokenEnv]; ok && val != "" {
-						get("operator").env[tokenEnv] = val
-					}
-				}
+				op.labels["dev.plat5.operator-config-sha256"] = fmt.Sprintf("%x", sha256.Sum256(data))
 			}
 		}
 	}
+
+	if seed := strings.TrimSpace(c.Env["UPSTREAM_SIGNING_KEY"]); seed != "" {
+		get("gateway").env["UPSTREAM_SIGNING_KEY"] = seed
+		if s.Has(config.ModuleOperator) {
+			get("operator").env["UPSTREAM_SIGNING_KEY"] = seed
+		}
+	}
+
 	// Pass OTEL_EXPORTER_OTLP_HEADERS directly when not routing through local Alloy.
 	if !s.Has(config.ModuleObservability) {
 		if hdrs := c.OtelHeadersEnv(); hdrs != "" {
@@ -591,24 +646,7 @@ func (s *Stack) override() string {
 			}
 		}
 	}
-	// Optional local gateway overrides from plat5.local.yml gateway: block.
-	if c.Gateway.ScopeClaim != "" {
-		get("gateway").env["AUTH_SCOPE_CLAIM"] = c.Gateway.ScopeClaim
-	}
-	if c.Gateway.AuditMode != "" {
-		get("gateway").env["AUDIT_MODE"] = c.Gateway.AuditMode
-	}
-	if c.Gateway.RateLimitEnabled != nil {
-		get("gateway").env["RATE_LIMIT_ENABLED"] = fmt.Sprintf("%t", *c.Gateway.RateLimitEnabled)
-	}
-	if c.Gateway.UpstreamSigning {
-		if seed, _, err := s.ensureSigningKey(); err == nil {
-			get("gateway").env["UPSTREAM_SIGNING_KEY"] = seed
-			if s.Has(config.ModuleOperator) {
-				get("operator").env["UPSTREAM_SIGNING_KEY"] = seed
-			}
-		}
-	}
+
 	// The app on your machine (-x app): its compose service names reach the host.
 	if len(s.OnHost) > 0 {
 		get("gateway").hostAliases = append([]string(nil), s.OnHost...)
@@ -625,13 +663,24 @@ func (s *Stack) override() string {
 		}
 	}
 	// An external authorizer on the host: gateway and identity need host.docker.internal.
-	if config.NeedsHostGateway(c.Authorizer.URL) {
+	if config.NeedsHostGateway(c.Env["AUTHORIZER_URL"]) {
 		get("gateway").extraHosts = true
 		get("identity").extraHosts = true
 	}
-	// An external operator authorizer on the host: operator needs host.docker.internal.
-	if config.NeedsHostGateway(opAuthzURL) {
-		get("operator").extraHosts = true
+	// An external operator authorizer or IdP on the host: operator needs host.docker.internal.
+	if s.Has(config.ModuleOperator) {
+		if config.NeedsHostGateway(c.Env["OPERATOR_AUTHORIZER_URL"]) ||
+			config.NeedsHostGateway(c.Env["OPERATOR_AUTH_ISSUER"]) ||
+			config.NeedsHostGateway(c.Env["OPERATOR_AUTH_JWKS_URI"]) {
+			get("operator").extraHosts = true
+		} else if opCfg, err := c.LoadOperatorIdPConfig(); err == nil && opCfg != nil {
+			for _, iss := range opCfg.Issuers {
+				if config.NeedsHostGateway(iss.Issuer) || config.NeedsHostGateway(iss.JWKSURI) {
+					get("operator").extraHosts = true
+					break
+				}
+			}
+		}
 	}
 	for _, sb := range s.sourceBuilds() {
 		sb := sb
@@ -686,8 +735,8 @@ func (s *Stack) override() string {
 			if sb.target != "" {
 				fmt.Fprintf(&b, "      target: %s\n", sb.target)
 			}
-			if sb.schema != "" {
-				fmt.Fprintf(&b, "      additional_contexts:\n        schema: %q\n", sb.schema)
+			if sb.plat5 != "" {
+				fmt.Fprintf(&b, "      additional_contexts:\n        plat5: %q\n", sb.plat5)
 			}
 			if s.NoBuild {
 				b.WriteString("    pull_policy: never\n")
@@ -705,30 +754,21 @@ func escapeComposeDollar(v string) string {
 	return strings.ReplaceAll(v, "$", "$$")
 }
 
-// operatorAuthorizerConfig returns operator.yml's authorizer.url and authorizer.token_env when set.
-func operatorAuthorizerConfig(data []byte) (url, tokenEnv string) {
-	var doc struct {
-		Authorizer struct {
-			URL      string `yaml:"url"`
-			TokenEnv string `yaml:"token_env"`
-		} `yaml:"authorizer"`
-	}
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return "", ""
-	}
-	return strings.TrimSpace(doc.Authorizer.URL), strings.TrimSpace(doc.Authorizer.TokenEnv)
-}
-
 // services is every Plat5-built service the stack runs.
 func (s *Stack) services() []string {
-	out := []string{"control-plane", "gateway", "identity", "audit", "audit-migrate"}
+	out := []string{
+		"control-plane", "control-plane-migrate",
+		"gateway",
+		"identity", "identity-migrate",
+		"audit", "audit-migrate",
+	}
 	if s.Has(config.ModuleAuth) {
-		out = append(out, "auth")
+		out = append(out, "auth", "auth-migrate")
 	}
 	if s.Has(config.ModuleOperator) {
 		out = append(out, "operator", "operator-audit", "operator-audit-migrate")
 		if s.HasLocalOperatorAuth() {
-			out = append(out, "operator-auth")
+			out = append(out, "operator-auth", "operator-auth-migrate")
 		}
 	}
 	return out
@@ -738,9 +778,9 @@ func (s *Stack) services() []string {
 // image tag: two services building one tag at once is a build error.
 type sourceBuild struct {
 	service, context, target string
-	// schema is the config schema the service compiles in, as the build's
-	// named schema context. Empty: none.
-	schema string
+	// plat5 is the plat5 repo root passed as BuildKit named context `plat5`
+	// for control-plane (which imports github.com/plat5dev/plat5/pkg/config).
+	plat5 string
 }
 
 // sourceBuilds is the services built from source: checkouts. Prod targets: what ships.
@@ -748,21 +788,31 @@ func (s *Stack) sourceBuilds() []sourceBuild {
 	src := s.Config.Source
 	var out []sourceBuild
 	if dir := src[config.VersionPlat5]; dir != "" {
-		for _, svc := range []string{"control-plane", "gateway", "identity", "audit"} {
-			sb := sourceBuild{service: svc, context: filepath.Join(dir, "services", svc), target: "prod"}
-			if svc == "control-plane" {
-				sb.schema = filepath.Join(dir, "schema")
-			}
-			out = append(out, sb)
-		}
-		out = append(out, sourceBuild{service: "audit-migrate", context: filepath.Join(dir, "services", "audit"), target: "prod"})
+		cpCtx := filepath.Join(dir, "services", "control-plane")
+		out = append(out,
+			sourceBuild{service: "control-plane", context: cpCtx, target: "prod", plat5: dir},
+			sourceBuild{service: "control-plane-migrate", context: cpCtx, target: "prod", plat5: dir},
+			sourceBuild{service: "gateway", context: filepath.Join(dir, "services", "gateway"), target: "prod"},
+			sourceBuild{service: "identity", context: filepath.Join(dir, "services", "identity"), target: "prod"},
+			sourceBuild{service: "identity-migrate", context: filepath.Join(dir, "services", "identity"), target: "prod"},
+			sourceBuild{service: "audit", context: filepath.Join(dir, "services", "audit"), target: "prod"},
+			sourceBuild{service: "audit-migrate", context: filepath.Join(dir, "services", "audit"), target: "prod"},
+		)
 	}
 	if dir := src[config.VersionAuth]; dir != "" && s.Has(config.ModuleAuth) {
-		out = append(out, sourceBuild{service: "auth", context: filepath.Join(dir, "issuer"), target: "prod"})
+		authCtx := filepath.Join(dir, "issuer")
+		out = append(out,
+			sourceBuild{service: "auth", context: authCtx, target: "prod"},
+			sourceBuild{service: "auth-migrate", context: authCtx, target: "prod"},
+		)
 	}
 	if s.Has(config.ModuleOperator) {
 		if dir := src[config.VersionAuth]; dir != "" && s.HasLocalOperatorAuth() {
-			out = append(out, sourceBuild{service: "operator-auth", context: filepath.Join(dir, "issuer"), target: "prod"})
+			authCtx := filepath.Join(dir, "issuer")
+			out = append(out,
+				sourceBuild{service: "operator-auth", context: authCtx, target: "prod"},
+				sourceBuild{service: "operator-auth-migrate", context: authCtx, target: "prod"},
+			)
 		}
 		if dir := src[config.VersionOperator]; dir != "" {
 			out = append(out,
@@ -816,15 +866,13 @@ const (
 
 // JoinApp puts the app's services that a service file names as its url host
 // (http://api:3000) on the Plat5 network, so the gateway reaches them by service
-// name, the same way on every OS. The app can then publish its ports on
-// 127.0.0.1 only. It writes an override, adds it to app, and returns the
-// services it joined.
+// name, the same way on every OS.
 func (s *Stack) JoinApp(app *compose.Runner, hosts []string) ([]string, error) {
 	return s.joinCompose(app, hosts, "app-override.yml", "your app")
 }
 
 // JoinInfra puts project-owned infra services (AuthZEN PDPs, local IdPs) whose
-// hostnames appear in plat5.yml, operator.yml, or plat5.local.yml on the Plat5
+// hostnames appear in plat5.yml, operator.yml, idp.yml, or .env.local on the Plat5
 // network.
 func (s *Stack) JoinInfra(infra *compose.Runner, hosts []string) ([]string, error) {
 	return s.joinCompose(infra, hosts, "infra-override.yml", "your infra")
@@ -865,9 +913,6 @@ func (s *Stack) AppOnHost(app *compose.Runner, hosts []string) ([]string, error)
 	return onHost, nil
 }
 
-// appServices is the url hosts that are services in the app's compose file. A
-// service named like a Plat5 one can't join: its name would shadow Plat5's on
-// the network.
 func (s *Stack) appServices(networks map[string][]string, hosts []string) ([]string, error) {
 	taken, err := bundle.Services()
 	if err != nil {
@@ -887,7 +932,6 @@ func (s *Stack) appServices(networks map[string][]string, hosts []string) ([]str
 	return out, nil
 }
 
-// appOverride puts each joined service on the Plat5 network, beside its own.
 func appOverride(project string, joined []string, networks map[string][]string) string {
 	var b strings.Builder
 	b.WriteString("# Generated by plat5 start. Do not edit.\n")

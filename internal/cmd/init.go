@@ -64,7 +64,7 @@ wizard, or pass flags directly to script any stack:
 
 Every optional layer accepts "none" to turn it off explicitly:
 
-  --idp none                 disable local Plat5 Auth (configure idp: in plat5.local.yml)
+  --idp none                 disable local Plat5 Auth (configure idp_config: in plat5.local.yml or AUTH_* in .env.local)
   --operator none            disable the entire operator plane (no operator.yml or console)
   --operator-idp none        keep the operator plane on, without local operator-auth
   --operator-authorizer none keep operator authorizer disabled (dev mode)
@@ -295,7 +295,7 @@ func executeExampleInit(res *registry.Resolver, opts *initOptions, dir, exampleR
 			}
 			opLocalAuth := f.Operator.Auth == nil || *f.Operator.Auth
 			needOperator = modOp
-			needAuth = modAuth || (modOp && opLocalAuth && !f.Operator.IdP.AnySet())
+			needAuth = modAuth || (modOp && opLocalAuth && strings.TrimSpace(f.OperatorIdPConfig) == "")
 		}
 	}
 
@@ -639,7 +639,7 @@ func pluginDisablesLocalAuth(p *plugin.Plugin) bool {
 	if p == nil {
 		return false
 	}
-	if _, hasIdP := p.Manifest.Fragments.Local["idp"]; hasIdP {
+	if _, hasIdPConfig := p.Manifest.Fragments.Local["idp_config"]; hasIdPConfig {
 		return true
 	}
 	if mods, ok := p.Manifest.Fragments.Local["modules"].(map[string]any); ok {

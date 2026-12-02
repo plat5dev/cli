@@ -10,18 +10,15 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/plat5dev/cli/internal/auth"
 	"github.com/plat5dev/cli/internal/config"
 	"github.com/plat5dev/cli/internal/controlplane"
-	"github.com/plat5dev/cli/internal/plat5yml"
 	"github.com/plat5dev/cli/internal/prompt"
-	"github.com/plat5dev/cli/internal/schema"
+	plat5cfg "github.com/plat5dev/plat5/pkg/config"
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
 )
 
 // The deployment's config: plat5.yml and its service files, planned and applied
@@ -35,6 +32,7 @@ const (
 var (
 	flagFiles            []string
 	flagAuthConfig       string
+	flagIDPConfig        string
 	flagOut              string
 	flagDetailedExitcode bool
 	flagAutoApprove      bool
@@ -122,6 +120,7 @@ func init() {
 	addControlPlaneFlags(applyCmd)
 	addControlPlaneFlags(configPullCmd)
 	validateCmd.Flags().StringVar(&flagAuthConfig, "auth-config", "", "Validate a control-plane AUTH_CONFIG_FILE against control_plane_auth.json")
+	validateCmd.Flags().StringVar(&flagIDPConfig, "idp-config", "", "Validate a gateway/operator IDP_CONFIG_FILE against idp_auth.json")
 	planCmd.Flags().StringVar(&flagOut, "out", "", "Save the plan to this file")
 	planCmd.Flags().BoolVar(&flagDetailedExitcode, "detailed-exitcode", false, "Exit 0 with no changes, 2 with changes, 1 on an error")
 	applyCmd.Flags().BoolVar(&flagAutoApprove, "auto-approve", false, "Apply without the prompt")
@@ -272,15 +271,21 @@ func configPaths(args []string) ([]string, error) {
 	return []string{defaultConfigFile}, nil
 }
 
-// loadValid reads the config (base plus any overlays) and checks it against the schema.
-func loadValid(paths ...string) (*plat5yml.Config, error) {
-	cfg, err := plat5yml.LoadMany(paths...)
+// loadValid reads the config (base plus any overlays) and checks it against the schema
+// and semantic rules offline using plat5/pkg/config.
+func loadValid(paths ...string) (*plat5cfg.LoadedConfig, error) {
+	cfg, _, err := loadValidChecked(paths...)
+	return cfg, err
+}
+
+func loadValidChecked(paths ...string) (*plat5cfg.LoadedConfig, *plat5cfg.Checked, error) {
+	cfg, err := plat5cfg.LoadMany(paths...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	problems, err := cfg.Validate()
+	checked, problems, err := cfg.Validate()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(problems) > 0 {
 		for _, p := range problems {
@@ -290,45 +295,13 @@ func loadValid(paths ...string) (*plat5yml.Config, error) {
 		if len(problems) == 1 {
 			noun = "error"
 		}
-		return nil, fmt.Errorf("%d schema %s; nothing sent", len(problems), noun)
+		return nil, nil, fmt.Errorf("%d schema %s; nothing sent", len(problems), noun)
 	}
-	return cfg, nil
-}
-
-// printMissingIdentityKindHints prints a non-blocking hint when kinds declared
-// in plat5.yml have no scope routes in services.identity (e.g. after adding a
-// kind without re-running `plat5 routes generate`).
-func printMissingIdentityKindHints(w io.Writer, cfg *plat5yml.Config) {
-	kinds, _ := cfg.Flat["kinds"].(map[string]any)
-	services, _ := cfg.Flat["services"].(map[string]any)
-	identity, ok := services["identity"].(map[string]any)
-	if !ok || len(kinds) == 0 {
-		return
-	}
-	scopes, _ := identity["scopes"].(map[string]any)
-	var missing []string
-	for k := range kinds {
-		if _, has := scopes[k]; !has {
-			missing = append(missing, k)
-		}
-	}
-	if len(missing) == 0 {
-		return
-	}
-	sort.Strings(missing)
-	idFile := cfg.FileOf("services.identity")
-	if idFile == "" {
-		idFile = "services/identity.yml"
-	}
-	if len(missing) == 1 {
-		fmt.Fprintf(w, "Note: kind %q has no routes in %s — run \"plat5 routes generate\" if you want them.\n", missing[0], idFile)
-	} else {
-		fmt.Fprintf(w, "Note: kinds %s have no routes in %s — run \"plat5 routes generate\" if you want them.\n", strings.Join(missing, ", "), idFile)
-	}
+	return cfg, checked, nil
 }
 
 // explain turns a control plane error into lines naming the file and field.
-func explain(cfg *plat5yml.Config, err error) error {
+func explain(cfg *plat5cfg.LoadedConfig, err error) error {
 	var ce *controlplane.ConfigError
 	if !errors.As(err, &ce) {
 		return err
@@ -360,22 +333,30 @@ func orNone(v any) any {
 }
 
 func runValidate(cmd *cobra.Command, args []string) error {
+	if flagAuthConfig != "" && flagIDPConfig != "" {
+		return fmt.Errorf("cannot combine --auth-config with --idp-config")
+	}
 	if flagAuthConfig != "" {
 		if len(flagFiles) > 0 || len(args) > 0 {
 			return fmt.Errorf("cannot combine --auth-config with -f or a positional plat5.yml path")
 		}
 		return validateAuthConfigFile(flagAuthConfig)
 	}
+	if flagIDPConfig != "" {
+		if len(flagFiles) > 0 || len(args) > 0 {
+			return fmt.Errorf("cannot combine --idp-config with -f or a positional plat5.yml path")
+		}
+		return validateIDPConfigFile(flagIDPConfig)
+	}
 	paths, err := configPaths(args)
 	if err != nil {
 		return err
 	}
-	cfg, err := loadValid(paths...)
+	_, checked, err := loadValidChecked(paths...)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%s is valid: %d services.\n", strings.Join(paths, " + "), len(cfg.Files))
-	printMissingIdentityKindHints(os.Stdout, cfg)
+	fmt.Printf("%s is valid: %d services.\n", strings.Join(paths, " + "), len(checked.Services))
 	return nil
 }
 
@@ -384,22 +365,9 @@ func validateAuthConfigFile(path string) error {
 	if err != nil {
 		return err
 	}
-	var doc any
-	if err := yaml.Unmarshal(raw, &doc); err != nil {
-		return fmt.Errorf("%s: %w", path, err)
-	}
-	// Normalize YAML values into JSON-shaped maps/slices for jsonschema validation.
-	jsonBytes, err := json.Marshal(doc)
+	cfg, errs, err := plat5cfg.ParseControlPlaneAuth(raw)
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
-	}
-	var normalized any
-	if err := json.Unmarshal(jsonBytes, &normalized); err != nil {
-		return fmt.Errorf("%s: %w", path, err)
-	}
-	errs, err := schema.ValidateControlPlaneAuth(normalized)
-	if err != nil {
-		return err
 	}
 	if len(errs) > 0 {
 		for _, e := range errs {
@@ -411,13 +379,30 @@ func validateAuthConfigFile(path string) error {
 		}
 		return fmt.Errorf("%d auth config %s", len(errs), noun)
 	}
-	issuers := 0
-	if m, ok := normalized.(map[string]any); ok {
-		if list, ok := m["issuers"].([]any); ok {
-			issuers = len(list)
-		}
+	fmt.Printf("%s is valid: %d issuers.\n", path, len(cfg.Issuers))
+	return nil
+}
+
+func validateIDPConfigFile(path string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
 	}
-	fmt.Printf("%s is valid: %d issuers.\n", path, issuers)
+	cfg, errs, err := plat5cfg.ParseIDPConfig(raw)
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if len(errs) > 0 {
+		for _, e := range errs {
+			fmt.Fprintf(os.Stderr, "  %s: %s\n", path, e.Error())
+		}
+		noun := "errors"
+		if len(errs) == 1 {
+			noun = "error"
+		}
+		return fmt.Errorf("%d idp config %s", len(errs), noun)
+	}
+	fmt.Printf("%s is valid: %d issuers.\n", path, len(cfg.Issuers))
 	return nil
 }
 
@@ -451,7 +436,6 @@ func plan(args []string) error {
 		return explain(cfg, err)
 	}
 	printPlan(os.Stdout, p)
-	printMissingIdentityKindHints(os.Stdout, cfg)
 	if flagOut != "" {
 		if err := writeSavedPlan(flagOut, cfg.Flat, p); err != nil {
 			return err
@@ -571,9 +555,10 @@ var (
 	gatewayPoll = 500 * time.Millisecond
 )
 
-// reportGateway waits for every gateway replica to load revision or refuse it,
-// up to gatewayWait, then prints where they stand. A refusal is an error: the
-// revision is applied, and that replica keeps serving the one it had.
+// reportGateway waits for every gateway and identity replica to load revision or
+// refuse it, up to gatewayWait, then prints where they stand. A refusal on either
+// service is an error: the revision is applied, and that replica keeps serving
+// the revision it had.
 func reportGateway(client *controlplane.Client, revision int64, w io.Writer, indent string) error {
 	deadline := time.Now().Add(gatewayWait)
 	var st *controlplane.Status
@@ -583,16 +568,13 @@ func reportGateway(client *controlplane.Client, revision int64, w io.Writer, ind
 		if err != nil {
 			return err
 		}
-		if gatewaySettled(st.Gateway, revision) && (len(st.Identity) == 0 || gatewaySettled(st.Identity, revision)) || !time.Now().Before(deadline) {
+		if (gatewaySettled(st.Gateway, revision) && gatewaySettled(st.Identity, revision)) || !time.Now().Before(deadline) {
 			break
 		}
 		time.Sleep(gatewayPoll)
 	}
 	gwErr := reportReader(w, indent, "gateway", st.Gateway, revision)
-	var idErr error
-	if len(st.Identity) > 0 {
-		idErr = reportReader(w, indent, "identity", st.Identity, revision)
-	}
+	idErr := reportReader(w, indent, "identity", st.Identity, revision)
 	if gwErr != nil {
 		return gwErr
 	}
@@ -826,7 +808,7 @@ func runConfigPull(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	written, err := plat5yml.Write(dir, rev.Config)
+	written, err := plat5cfg.WriteProject(dir, rev.Config)
 	if err != nil {
 		return err
 	}

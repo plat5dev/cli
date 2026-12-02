@@ -9,18 +9,17 @@ import (
 	"strings"
 
 	"github.com/plat5dev/cli/internal/config"
-	"github.com/plat5dev/cli/internal/plat5yml"
-	"github.com/plat5dev/cli/internal/routegen"
+	plat5cfg "github.com/plat5dev/plat5/pkg/config"
 	"gopkg.in/yaml.v3"
 )
 
 // DefaultPlat5YML is the single canonical starting plat5.yml for `plat5 init`.
-// Every integration and starter template works with it out of the box; edit
-// plat5.yml and run `plat5 routes generate` anytime to reshape your hierarchy,
-// roles, custom roles, policy claims, or rate limits.
+// Built-in identity and audit routes are expanded declaratively by control-plane
+// from `identity: true` and `audit: true`.
 const DefaultPlat5YML = `# Plat5 deployment config (https://plat5.com/docs/reference/config/plat5-yml).
 deletion_grace: 30d
-reserved_slugs: [new, settings, api, admin]
+[[if ne .PermissionSeparator ":"]]permission_separator: "[[.PermissionSeparator]]"
+[[end]]reserved_slugs: [new, settings, api, admin]
 
 kinds:
   organization:
@@ -57,6 +56,9 @@ rate_limits:
   standard: { requests: 100, window: 1s }
 defaults:
   rate_limit: [standard]
+
+identity: true
+audit: true
 `
 
 // KindInfo describes one declared kind from plat5.yml for starter templates
@@ -73,13 +75,48 @@ type KindInfo struct {
 	IsRoot          bool
 }
 
+type rawKind struct {
+	Name   string
+	Parent string
+	Path   string
+}
+
+func (k rawKind) collection() string {
+	p := strings.TrimPrefix(k.Path, "/")
+	seg, _, _ := strings.Cut(p, "/")
+	return seg
+}
+
+func readRawKinds(plat5Bytes []byte) []rawKind {
+	var doc struct {
+		Kinds map[string]struct {
+			Parent string `yaml:"parent"`
+			Path   string `yaml:"path"`
+		} `yaml:"kinds"`
+	}
+	if err := yaml.Unmarshal(plat5Bytes, &doc); err != nil || len(doc.Kinds) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(doc.Kinds))
+	for n := range doc.Kinds {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	out := make([]rawKind, 0, len(names))
+	for _, n := range names {
+		k := doc.Kinds[n]
+		out = append(out, rawKind{Name: n, Parent: k.Parent, Path: k.Path})
+	}
+	return out
+}
+
 func buildKindInfos(plat5Bytes []byte) ([]KindInfo, []string, KindInfo) {
-	rk, err := routegen.ReadKinds(plat5Bytes)
-	if err != nil || len(rk) == 0 {
+	rk := readRawKinds(plat5Bytes)
+	if len(rk) == 0 {
 		return nil, nil, KindInfo{}
 	}
-	byName := make(map[string]routegen.Kind, len(rk))
-	firstChild := make(map[string]routegen.Kind, len(rk))
+	byName := make(map[string]rawKind, len(rk))
+	firstChild := make(map[string]rawKind, len(rk))
 	for _, k := range rk {
 		byName[k.Name] = k
 		if k.Parent != "" {
@@ -88,7 +125,7 @@ func buildKindInfos(plat5Bytes []byte) ([]KindInfo, []string, KindInfo) {
 			}
 		}
 	}
-	depth := func(k routegen.Kind) int {
+	depth := func(k rawKind) int {
 		d := 0
 		seen := map[string]bool{k.Name: true}
 		cur := k.Parent
@@ -103,20 +140,20 @@ func buildKindInfos(plat5Bytes []byte) ([]KindInfo, []string, KindInfo) {
 		}
 		return d
 	}
-	ordered := append([]routegen.Kind(nil), rk...)
+	ordered := append([]rawKind(nil), rk...)
 	sort.SliceStable(ordered, func(i, j int) bool {
 		return depth(ordered[i]) < depth(ordered[j])
 	})
 	infos := make([]KindInfo, 0, len(ordered))
 	names := make([]string, 0, len(ordered))
 	for _, k := range ordered {
-		col := strings.TrimPrefix(k.Collection(), "/")
+		col := k.collection()
 		label := humanizeKind(k.Name)
 		childName := ""
 		childCol := ""
 		if ch, ok := firstChild[k.Name]; ok {
 			childName = ch.Name
-			childCol = strings.TrimPrefix(ch.Collection(), "/")
+			childCol = ch.collection()
 		}
 		infos = append(infos, KindInfo{
 			Name:            k.Name,
@@ -127,7 +164,7 @@ func buildKindInfos(plat5Bytes []byte) ([]KindInfo, []string, KindInfo) {
 			Path:            k.Path,
 			Label:           label,
 			Plural:          pluralizeLabel(label),
-			IsRoot:          k.Root(),
+			IsRoot:          k.Parent == "",
 		})
 		names = append(names, k.Name)
 	}
@@ -166,9 +203,33 @@ func pluralizeLabel(label string) string {
 	}
 }
 
+func hasExternalAuthorizer(plat5Bytes []byte) bool {
+	var top struct {
+		Authorizer map[string]any `yaml:"authorizer"`
+	}
+	return yaml.Unmarshal(plat5Bytes, &top) == nil && len(top.Authorizer) > 0
+}
+
+func hasRoles(plat5Bytes []byte) bool {
+	var top struct {
+		Roles map[string]any `yaml:"roles"`
+	}
+	return yaml.Unmarshal(plat5Bytes, &top) == nil && len(top.Roles) > 0
+}
+
+func permissionSeparatorFromPlat5(plat5Bytes []byte) string {
+	var top struct {
+		PermissionSeparator string `yaml:"permission_separator"`
+	}
+	if yaml.Unmarshal(plat5Bytes, &top) == nil && strings.TrimSpace(top.PermissionSeparator) != "" {
+		return strings.TrimSpace(top.PermissionSeparator)
+	}
+	return config.DefaultPermissionSeparator
+}
+
 func authzFlagsFromPlat5(plat5Bytes []byte) (hasAuthorizer, managesRoles bool) {
-	hasAuthorizer = routegen.HasExternalAuthorizer(plat5Bytes)
-	managesRoles = !hasAuthorizer || routegen.HasRoles(plat5Bytes)
+	hasAuthorizer = hasExternalAuthorizer(plat5Bytes)
+	managesRoles = !hasAuthorizer || hasRoles(plat5Bytes)
 	return hasAuthorizer, managesRoles
 }
 
@@ -283,8 +344,12 @@ func BuildExample(spec Spec, exampleDir, exampleRef string) (*Plan, error) {
 			return nil, fmt.Errorf("stamp %s: %w", config.FileName, err)
 		}
 	}
-	if _, err := config.Parse(localBytes); err != nil {
+	parsedLocal, err := config.Parse(localBytes)
+	if err != nil {
 		return nil, fmt.Errorf("example %s: %s invalid: %w", exampleRef, config.FileName, err)
+	}
+	if err := validateLocalIDPFiles(parsedLocal, files); err != nil {
+		return nil, fmt.Errorf("example %s: %w", exampleRef, err)
 	}
 	files[config.FileName] = FileOp{
 		Kind:    OpCreate,
@@ -292,6 +357,27 @@ func BuildExample(spec Spec, exampleDir, exampleRef string) (*Plan, error) {
 		Data:    localBytes,
 		Mode:    0o644,
 		Summary: "local stack config",
+	}
+
+	if exEnv, ok := files[".env.example"]; ok {
+		files[config.DefaultEnvFile] = FileOp{
+			Kind:    OpCreate,
+			Path:    config.DefaultEnvFile,
+			Data:    append([]byte(nil), exEnv.Data...),
+			Mode:    0o600,
+			Summary: "local env defaults (0600)",
+		}
+		var gi []byte
+		if giOp, hasGI := files[".gitignore"]; hasGI {
+			gi = giOp.Data
+		}
+		files[".gitignore"] = FileOp{
+			Kind:    OpCreate,
+			Path:    ".gitignore",
+			Data:    appendLines(gi, []string{config.DefaultEnvFile}),
+			Mode:    0o644,
+			Summary: "git ignore rules",
+		}
 	}
 
 	paths := make([]string, 0, len(files))
@@ -310,7 +396,8 @@ func BuildExample(spec Spec, exampleDir, exampleRef string) (*Plan, error) {
 }
 
 // ValidateExampleDir validates that a standalone example directory has a schema-valid
-// plat5.yml, valid referenced services/*.yml, and parseable plat5.local.yml (if present).
+// plat5.yml, valid referenced services/*.yml, valid idp_config files (if present),
+// and parseable plat5.local.yml (if present).
 func ValidateExampleDir(dir string) error {
 	plat5Bytes, err := os.ReadFile(filepath.Join(dir, config.ConfigFileName))
 	if err != nil {
@@ -321,7 +408,7 @@ func ValidateExampleDir(dir string) error {
 		return fmt.Errorf("parse %s: %w", config.ConfigFileName, err)
 	}
 	svcFiles := map[string][]byte{}
-	listed, err := plat5yml.ServiceFiles(top, config.ConfigFileName)
+	listed, err := plat5cfg.ServiceFiles(top, config.ConfigFileName)
 	if err != nil {
 		return err
 	}
@@ -336,8 +423,42 @@ func ValidateExampleDir(dir string) error {
 		return err
 	}
 	if localBytes, err := os.ReadFile(filepath.Join(dir, config.FileName)); err == nil {
-		if _, err := config.Parse(localBytes); err != nil {
+		f, err := config.Parse(localBytes)
+		if err != nil {
 			return fmt.Errorf("%s: %w", config.FileName, err)
+		}
+		for _, p := range []string{strings.TrimSpace(f.IdPConfig), strings.TrimSpace(f.OperatorIdPConfig)} {
+			if p == "" {
+				continue
+			}
+			if _, err := plat5cfg.LoadIDPConfigFile(filepath.Join(dir, filepath.FromSlash(p))); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateLocalIDPFiles(f *config.File, files map[string]FileOp) error {
+	for _, raw := range []string{strings.TrimSpace(f.IdPConfig), strings.TrimSpace(f.OperatorIdPConfig)} {
+		if raw == "" {
+			continue
+		}
+		rel := filepath.ToSlash(filepath.Clean(filepath.FromSlash(raw)))
+		op, ok := files[rel]
+		if !ok {
+			continue
+		}
+		_, errs, err := plat5cfg.ParseIDPConfig(op.Data)
+		if err != nil {
+			return fmt.Errorf("%s: %w", rel, err)
+		}
+		if len(errs) > 0 {
+			msgs := make([]string, len(errs))
+			for i, e := range errs {
+				msgs[i] = e.Error()
+			}
+			return fmt.Errorf("%s failed schema validation:\n  %s", rel, strings.Join(msgs, "\n  "))
 		}
 	}
 	return nil

@@ -16,7 +16,7 @@ import (
 )
 
 // fakeControlPlane answers dry runs with plan, records applies, and has one
-// gateway replica on the applied revision.
+// gateway + one identity replica on the applied revision.
 type fakeControlPlane struct {
 	plan    map[string]any
 	applies []map[string]any
@@ -25,7 +25,11 @@ type fakeControlPlane struct {
 func (f *fakeControlPlane) server(t *testing.T) *controlplane.Client {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/status" {
-			_ = json.NewEncoder(w).Encode(map[string]any{"revision": 8, "gateway": []any{map[string]any{"replica": "gw-1", "loaded": 8}}})
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"revision": 8,
+				"gateway":  []any{map[string]any{"replica": "gw-1", "loaded": 8}},
+				"identity": []any{map[string]any{"replica": "id-1", "loaded": 8}},
+			})
 			return
 		}
 		if r.URL.Path != "/apply" {
@@ -49,9 +53,6 @@ func (f *fakeControlPlane) server(t *testing.T) *controlplane.Client {
 func initDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "services"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	plat5 := `kinds:
   organization:
     path: /orgs/{organization}
@@ -61,36 +62,10 @@ roles:
     permissions: ["*"]
     bindable_at: [organization]
 creator_role: admin
-services:
-  - services/identity.yml
-  - services/audit.yml
-`
-	idSvc := `identity:
-  url: http://identity:3000
-  scopes:
-    user:
-      routes:
-        - path: /orgs
-          upstream: /roots/organization
-          methods: [POST]
-`
-	auditSvc := `audit:
-  url: http://audit:3002
-  scopes:
-    organization:
-      upstream_prefix: /nodes/{organization.id}
-      routes:
-        - path: /audit-events
-          methods:
-            GET: { permissions: audit:read }
+identity: true
+audit: true
 `
 	if err := os.WriteFile(filepath.Join(dir, "plat5.yml"), []byte(plat5), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "services", "identity.yml"), []byte(idSvc), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "services", "audit.yml"), []byte(auditSvc), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return filepath.Join(dir, "plat5.yml")
@@ -110,13 +85,11 @@ func TestApplyForStart(t *testing.T) {
 		err     string
 	}{
 		"no changes": {plan: map[string]any{"revision": 7, "summary": map[string]any{}, "changes": []any{}}},
-		// Removing a kind with no nodes left applies without a prompt.
 		"remove": {plan: map[string]any{
 			"revision": 7,
 			"summary":  map[string]any{"remove": 1},
 			"changes":  []any{map[string]any{"op": "remove", "what": "kind", "name": "folder", "before": map[string]any{"parent": "organization"}}},
-		}, applied: true, out: "  Applied revision 8.\n  gateway: 1/1 replicas on revision 8\n"},
-		// The first apply adds the whole config: only its summary prints.
+		}, applied: true, out: "  Applied revision 8.\n  gateway: 1/1 replicas on revision 8\n  identity: 1/1 replicas on revision 8\n"},
 		"first apply": {plan: map[string]any{
 			"revision": 0,
 			"summary":  map[string]any{"add": 1},
@@ -153,7 +126,6 @@ func TestApplyForStart(t *testing.T) {
 			if tc.applied {
 				body := f.applies[0]
 				expect, _ := body["expect"].(map[string]any)
-				// The config plus expect, nothing else.
 				if expect["revision"] != float64(tc.plan["revision"].(int)) || len(body) != len(cfg.Flat)+1 || body["kinds"] == nil {
 					t.Fatalf("apply body: %v", body)
 				}
@@ -180,24 +152,35 @@ func TestCollectURLHosts(t *testing.T) {
 			"worker":   map[string]any{"url": "http://api:3001"},
 		},
 	}
-	if got := strings.Join(collectURLHosts(flat, config.Resolved{Authorizer: config.AuthorizerBlock{URL: "http://topaz:9393"}}), ","); got != "api,identity,topaz" {
+	if got := strings.Join(collectURLHosts(flat, config.Resolved{Env: map[string]string{"AUTHORIZER_URL": "http://topaz:9393"}}), ","); got != "api,identity,topaz" {
 		t.Fatalf("%s", got)
 	}
 
 	dir := t.TempDir()
 	opFile := filepath.Join(dir, "operator.yml")
-	if err := os.WriteFile(opFile, []byte("authorizer:\n  mode: authzen\n  url: http://cerbos:3592\nservices:\n  billing:\n    url: http://billing:3000\n"), 0o644); err != nil {
+	if err := os.WriteFile(opFile, []byte("authorizer:\n  mode: authzen\nservices:\n  billing:\n    url: http://billing:3000\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	idpFile := filepath.Join(dir, "idp.yml")
+	if err := os.WriteFile(idpFile, []byte("issuers:\n  - name: kc\n    issuer: http://localhost:8080/realms/main\n    jwks_uri: http://keycloak:8080/realms/main/protocol/openid-connect/certs\n    audiences: [plat5]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	opIdPFile := filepath.Join(dir, "op-idp.yml")
+	if err := os.WriteFile(opIdPFile, []byte("issuers:\n  - name: dex\n    issuer: http://dex:5556\n    jwks_uri: http://dex:5556/keys\n    audiences: [op]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	cfg := config.Resolved{
-		OperatorConfig: opFile,
-		Authorizer:     config.AuthorizerBlock{URL: "http://topaz:9393"},
-		IdP:            config.IdPBlock{JWKSURI: "http://keycloak:8080/realms/main/protocol/openid-connect/certs"},
-		OperatorIdP:    config.OperatorIdPBlock{JWKSURI: "http://dex:5556/keys"},
-		OtelEndpoint:   "http://collector:4318",
+		OperatorConfig:    opFile,
+		IdPConfig:         idpFile,
+		OperatorIdPConfig: opIdPFile,
+		Env: map[string]string{
+			"AUTHORIZER_URL":          "http://topaz:9393",
+			"OPERATOR_AUTHORIZER_URL": "http://cerbos:3592",
+		},
+		OtelEndpoint: "http://collector:4318",
 	}
 	got := strings.Join(collectURLHosts(flat, cfg), ",")
-	want := "api,billing,cerbos,collector,dex,identity,keycloak,topaz"
+	want := "api,billing,cerbos,collector,dex,identity,keycloak,localhost,topaz"
 	if got != want {
 		t.Fatalf("collectURLHosts = %q, want %q", got, want)
 	}

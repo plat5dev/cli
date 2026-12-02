@@ -223,10 +223,10 @@ Because multiple `type: service` plugins (and multiple instances via `--as <name
 
 A single `type: idp` plugin (e.g. `okta`) can fill `idp` (`--idp okta`), `operator-idp` (`--operator-idp okta`), or both:
 
-- In slot `idp`, `fragments.local.idp` writes to `plat5.local.yml`'s top-level `idp:` block.
-- In slot `operator-idp`, the engine remaps `fragments.local.idp` → `operator.idp` (unless the plugin explicitly sets `fragments.local.operator.idp`).
+- Each external IdP plugin renders a portable `IDP_CONFIG_FILE` (`idp.yml` under `[[.TargetDir]]`), and sets `idp_config: ./[[.TargetDir]]/idp.yml` + `modules.auth: false` in `fragments.local`.
+- In slot `operator-idp`, the engine automatically remaps `idp_config` → `operator_idp_config` and sets `operator.auth: false` without touching customer `modules.auth`.
 
-Similarly, a `type: authorizer` plugin can fill `authorizer` (`plat5.yml`), `operator-authorizer` (`operator.yml`), or both.
+Similarly, a `type: authorizer` plugin can fill `authorizer` (`plat5.yml` + `AUTHORIZER_*` in `.env.local`), `operator-authorizer` (portable `operator.yml` `authorizer: { mode: authzen }` + `OPERATOR_AUTHORIZER_*` in `.env.local`), or both.
 
 ## Copied files and automatic exclusions
 

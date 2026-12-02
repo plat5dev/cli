@@ -11,9 +11,9 @@ import (
 	"github.com/plat5dev/cli/internal/compose"
 	"github.com/plat5dev/cli/internal/config"
 	"github.com/plat5dev/cli/internal/controlplane"
-	"github.com/plat5dev/cli/internal/plat5yml"
 	"github.com/plat5dev/cli/internal/ports"
 	"github.com/plat5dev/cli/internal/stack"
+	plat5cfg "github.com/plat5dev/plat5/pkg/config"
 	"github.com/spf13/cobra"
 )
 
@@ -74,18 +74,26 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 	if cfg.EnvFile != "" {
 		checkEnvFileGitIgnored(cfg.Dir, cfg.EnvFile)
 	}
+	if cfg.IdPConfig != "" {
+		_, err := cfg.LoadIdPConfig()
+		check("idp_config", err)
+	}
 	if stk.Has(config.ModuleOperator) {
 		check("operator.config", stk.CheckOperator())
+		if cfg.OperatorIdPConfig != "" {
+			_, err := cfg.LoadOperatorIdPConfig()
+			check("operator_idp_config", err)
+		}
 	}
-	if conf, err := plat5yml.Load(cfg.ConfigPath); err != nil {
+	if conf, err := plat5cfg.Load(cfg.ConfigPath); err != nil {
 		check(config.ConfigFileName, err)
-	} else if problems, err := conf.Validate(); err != nil || len(problems) > 0 {
+	} else if checked, problems, err := conf.Validate(); err != nil || len(problems) > 0 {
 		if err == nil {
 			err = errors.New(strings.Join(problems, "; "))
 		}
 		check(config.ConfigFileName, err)
 	} else {
-		check(fmt.Sprintf("%s: %d services", config.ConfigFileName, len(conf.Files)), nil)
+		check(fmt.Sprintf("%s: %d services", config.ConfigFileName, len(checked.Services)), nil)
 	}
 
 	running := compose.Running(cfg.ComposeProject)

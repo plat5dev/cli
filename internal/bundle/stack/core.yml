@@ -50,8 +50,22 @@ services:
       retries: 30
     restart: unless-stopped
 
+  control-plane-migrate:
+    image: ghcr.io/plat5dev/control-plane:${PLAT5_VERSION:?}
+    command: ["migrate"]
+    environment:
+      DATABASE_URL: postgres://control_plane_owner:control_plane_owner@postgres:5432/plat5?sslmode=disable
+      APP_ROLE: control_plane_app
+    networks:
+      - plat5
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    restart: "no"
+
   control-plane:
     image: ghcr.io/plat5dev/control-plane:${PLAT5_VERSION:?}
+    command: ["serve"]
     labels:
       service.name: control-plane
       service.namespace: edge
@@ -63,17 +77,16 @@ services:
       PORT: 5002
       INTERNAL_PORT: 5003
       ADMIN_TOKEN: ${ADMIN_TOKEN:?}
-      DATABASE_URL: postgres://plat5:plat5@postgres:5432/plat5?sslmode=disable
+      DATABASE_URL: postgres://control_plane_app:control_plane_app@postgres:5432/plat5?sslmode=disable
       # Plan counts when a kind is removed.
       IDENTITY_INTERNAL_URL: http://identity:3001
-      RUST_LOG: info
       OTEL_SERVICE_NAME: control-plane
       OTEL_RESOURCE_ATTRIBUTES: service.namespace=edge,deployment.environment=local
     networks:
       - plat5
     depends_on:
-      postgres:
-        condition: service_healthy
+      control-plane-migrate:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:5003/health/ready"]
       interval: 2s
@@ -93,23 +106,15 @@ services:
       <<: *otel
       PORT: 5001
       INTERNAL_PORT: 8000
-      # The customer IdP: local Auth, or the project's idp: block.
-      AUTH_ISSUER: ${IDP_ISSUER:?}
-      AUTH_JWKS_URI: ${IDP_JWKS_URI:?}
-      AUTH_ALLOWED_AUDIENCES: ${IDP_AUDIENCES:?}
-      AUTH_SUBJECT_CLAIM: ${IDP_SUBJECT_CLAIM:?}
-      AUTH_NAME_CLAIMS: ${IDP_NAME_CLAIMS}
       IDENTITY_INTERNAL_URL: http://identity:3001
-      # How long the gateway trusts an admit answer, and a refusal. It is how
-      # long a revoke, suspend, or role change takes to reach the edge. Short
-      # here, so a role change in plat5.yml shows on the next call; a deployment
-      # picks its own (the gateway's defaults are 5m and 10s).
+      # How long the gateway trusts an admit answer, and a refusal. Short in local
+      # dev so a role change in plat5.yml shows on the next call.
       ADMIT_CACHE_TTL: 5s
       ADMIT_NEGATIVE_CACHE_TTL: 5s
-      AUDIT_MODE: sync
+      AUDIT_MODE: ${AUDIT_MODE:-sync}
       AUDIT_URL: http://audit:3003
       RUST_LOG: info
-      RATE_LIMIT_ENABLED: "true"
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
       RATE_LIMIT_AUTH_FAILURE_REQUESTS: "60"
       RATE_LIMIT_AUTH_FAILURE_WINDOW: "60s"
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
@@ -144,8 +149,22 @@ services:
       retries: 60
     restart: unless-stopped
 
+  identity-migrate:
+    image: ghcr.io/plat5dev/identity:${PLAT5_VERSION:?}
+    command: ["migrate"]
+    environment:
+      DATABASE_URL: postgres://identity_owner:identity_owner@postgres:5432/plat5?sslmode=disable
+      APP_ROLE: identity_app
+    networks:
+      - plat5
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    restart: "no"
+
   identity:
     image: ghcr.io/plat5dev/identity:${PLAT5_VERSION:?}
+    command: ["serve"]
     labels:
       service.name: identity
       service.namespace: identity
@@ -154,8 +173,8 @@ services:
       <<: *otel
       PORT: 3000
       INTERNAL_PORT: 3001
-      SECRET_BRAND: ${SECRET_BRAND:?}
-      DATABASE_URL: postgres://plat5:plat5@postgres:5432/plat5?sslmode=disable
+      SECRET_BRAND: ${SECRET_BRAND:-plat5}
+      DATABASE_URL: postgres://identity_app:identity_app@postgres:5432/plat5?sslmode=disable
       CONTROL_PLANE_URL: http://control-plane:5003
       AUTHORIZER_URL: ${AUTHORIZER_URL:-}
       AUTHORIZER_TOKEN: ${AUTHORIZER_TOKEN:-}
@@ -165,8 +184,8 @@ services:
     networks:
       - plat5
     depends_on:
-      postgres:
-        condition: service_healthy
+      identity-migrate:
+        condition: service_completed_successfully
       control-plane:
         condition: service_healthy
     healthcheck:

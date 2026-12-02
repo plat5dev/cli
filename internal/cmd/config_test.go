@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/plat5dev/cli/internal/controlplane"
-	"github.com/plat5dev/cli/internal/plat5yml"
 	"github.com/spf13/cobra"
 )
 
@@ -138,31 +137,9 @@ func TestConfirmedTakesOnlyYes(t *testing.T) {
 	}
 }
 
-func TestPrintMissingIdentityKindHints(t *testing.T) {
-	cfg := &plat5yml.Config{
-		Flat: map[string]any{
-			"kinds": map[string]any{
-				"organization": map[string]any{"path": "/orgs/{organization}"},
-				"environment":  map[string]any{"parent": "organization", "path": "/envs/{environment}"},
-			},
-			"services": map[string]any{
-				"identity": map[string]any{
-					"url":    "http://identity:3000",
-					"scopes": map[string]any{"organization": map[string]any{"routes": []any{}}},
-				},
-			},
-		},
-	}
-	var b bytes.Buffer
-	printMissingIdentityKindHints(&b, cfg)
-	if !strings.Contains(b.String(), `kind "environment"`) || !strings.Contains(b.String(), "plat5 routes generate") {
-		t.Fatalf("expected hint for environment, got: %q", b.String())
-	}
-}
-
 // statusServer answers GET /status with each of reports in turn, then the
 // last one.
-func statusServer(t *testing.T, reports ...[]controlplane.GatewayReplica) *controlplane.Client {
+func statusServer(t *testing.T, reports ...controlplane.Status) *controlplane.Client {
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/status" {
@@ -171,7 +148,9 @@ func statusServer(t *testing.T, reports ...[]controlplane.GatewayReplica) *contr
 		}
 		i := min(calls, len(reports)-1)
 		calls++
-		_ = json.NewEncoder(w).Encode(controlplane.Status{Revision: 42, Gateway: reports[i]})
+		st := reports[i]
+		st.Revision = 42
+		_ = json.NewEncoder(w).Encode(st)
 	}))
 	t.Cleanup(srv.Close)
 	return controlplane.New(srv.URL, "t")
@@ -185,33 +164,43 @@ func TestReportGateway(t *testing.T) {
 	on := func(id string, rev int64) controlplane.GatewayReplica {
 		return controlplane.GatewayReplica{Replica: id, Loaded: rev}
 	}
-	refused := controlplane.GatewayReplica{Replica: "gw-2", Loaded: 41,
+	refusedGW := controlplane.GatewayReplica{Replica: "gw-2", Loaded: 41,
 		Refused: &controlplane.Refusal{Revision: 42, Reason: "route /orgs/{organization}/files: bad"}}
+	refusedID := controlplane.GatewayReplica{Replica: "id-1", Loaded: 41,
+		Refused: &controlplane.Refusal{Revision: 42, Reason: "authorizer enabled but AUTHORIZER_URL is unset"}}
 	for name, tc := range map[string]struct {
-		reports [][]controlplane.GatewayReplica
+		reports []controlplane.Status
 		out     []string
 		err     string
 	}{
-		"waits for every replica": {
-			reports: [][]controlplane.GatewayReplica{
-				{on("gw-1", 41), on("gw-2", 41), on("gw-3", 41)},
-				{on("gw-1", 42), on("gw-2", 41), on("gw-3", 42)},
-				{on("gw-1", 42), on("gw-2", 42), on("gw-3", 42)},
+		"waits for both gateway and identity replicas": {
+			reports: []controlplane.Status{
+				{Gateway: []controlplane.GatewayReplica{on("gw-1", 41), on("gw-2", 41)}, Identity: []controlplane.GatewayReplica{on("id-1", 41)}},
+				{Gateway: []controlplane.GatewayReplica{on("gw-1", 42), on("gw-2", 42)}, Identity: []controlplane.GatewayReplica{on("id-1", 41)}},
+				{Gateway: []controlplane.GatewayReplica{on("gw-1", 42), on("gw-2", 42)}, Identity: []controlplane.GatewayReplica{on("id-1", 42)}},
 			},
-			out: []string{"gateway: 3/3 replicas on revision 42\n"},
+			out: []string{
+				"gateway: 2/2 replicas on revision 42\n",
+				"identity: 1/1 replicas on revision 42\n",
+			},
 		},
-		"a refusal": {
-			reports: [][]controlplane.GatewayReplica{{on("gw-1", 42), refused}},
+		"a gateway refusal": {
+			reports: []controlplane.Status{{Gateway: []controlplane.GatewayReplica{on("gw-1", 42), refusedGW}, Identity: []controlplane.GatewayReplica{on("id-1", 42)}}},
 			out:     []string{"gateway: 1/2 replicas on revision 42\n", "  gw-2 refused revision 42: route /orgs/{organization}/files: bad\n"},
 			err:     "1 of 2 gateway replicas refused it",
 		},
+		"an identity refusal": {
+			reports: []controlplane.Status{{Gateway: []controlplane.GatewayReplica{on("gw-1", 42)}, Identity: []controlplane.GatewayReplica{refusedID}}},
+			out:     []string{"identity: 0/1 replicas on revision 42\n", "  id-1 refused revision 42: authorizer enabled but AUTHORIZER_URL is unset\n"},
+			err:     "1 of 1 identity replicas refused it",
+		},
 		"a replica still behind": {
-			reports: [][]controlplane.GatewayReplica{{on("gw-1", 42), on("gw-2", 41)}},
+			reports: []controlplane.Status{{Gateway: []controlplane.GatewayReplica{on("gw-1", 42), on("gw-2", 41)}, Identity: []controlplane.GatewayReplica{on("id-1", 42)}}},
 			out:     []string{"gateway: 1/2 replicas on revision 42\n", "  gw-2 is still on revision 41\n"},
 		},
 		"no replicas": {
-			reports: [][]controlplane.GatewayReplica{{}},
-			out:     []string{"gateway: no replica has reported in the last minute\n"},
+			reports: []controlplane.Status{{}},
+			out:     []string{"gateway: no replica has reported in the last minute\n", "identity: no replica has reported in the last minute\n"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -520,8 +509,8 @@ services: [services/e10s.yml]
 		t.Errorf("validate output: %q", out)
 	}
 
-	// All 5 config commands expose -f / --file.
-	for _, c := range []*cobra.Command{validateCmd, planCmd, applyCmd, routesListCmd, routesGenerateCmd} {
+	// All 4 config commands expose -f / --file.
+	for _, c := range []*cobra.Command{validateCmd, planCmd, applyCmd, routesListCmd} {
 		f := c.Flags().Lookup("file")
 		if f == nil || f.Shorthand != "f" {
 			t.Errorf("%s missing -f/--file flag", c.CommandPath())

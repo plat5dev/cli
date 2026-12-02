@@ -1,6 +1,8 @@
 package stack
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -68,11 +70,11 @@ func TestModulesAndExclude(t *testing.T) {
 	if files != "core.yml,db-init.yml,auth.yml,operator.yml,operator-auth.yml,override.yml" {
 		t.Fatalf("files: %s", files)
 	}
-	// Core still includes db-init.yml because audit-migrate depends on it for audit roles/schema.
+	// Core still includes db-init.yml because migrate containers depend on it for least-privilege roles/schemas.
 	coreOnly := newStack(t, `versions: {plat5: v0.18.1}
 modules: {auth: false, operator: false}
 observability: {mode: off}
-idp: {issuer: "https://idp.test", jwks_uri: "https://idp.test/jwks", audiences: [api]}
+idp_config: ./idp.yml
 `)
 	if got := strings.Join(coreOnly.Runner().Files, ","); got != "core.yml,db-init.yml,override.yml" {
 		t.Fatalf("core-only files: %s", got)
@@ -80,61 +82,78 @@ idp: {issuer: "https://idp.test", jwks_uri: "https://idp.test/jwks", audiences: 
 	if _, err := New(s.Config, []string{"grafana"}); err == nil {
 		t.Fatal("unknown module must be an error")
 	}
-	if _, err := New(s.Config, []string{"auth"}); err == nil || !strings.Contains(err.Error(), "idp:") {
-		t.Fatalf("excluding auth without an idp: must be an error, got %v", err)
+	if _, err := New(s.Config, []string{"auth"}); err == nil || !strings.Contains(err.Error(), "idp_config:") {
+		t.Fatalf("excluding auth without an external IdP must be an error, got %v", err)
 	}
 }
 
-func TestEnvWiresLocalAuth(t *testing.T) {
-	e := env(newStack(t, allOn))
+func TestEnvAndOverrideWireLocalAuth(t *testing.T) {
+	s := newStack(t, allOn)
+	e := env(s)
 	for k, want := range map[string]string{
 		"GATEWAY_PORT":                "5400",
 		"CONTROL_PLANE_PORT":          "5402",
 		"PLAT5_VERSION":               "v0.7.0",
-		"IDP_ISSUER":                  "http://localhost:5401",
-		"IDP_JWKS_URI":                "http://auth:5000/.well-known/jwks.json",
-		"IDP_AUDIENCES":               "plat5",
 		"AUTH_REDIRECT_URIS":          "http://localhost:3001/callback",
-		"IDP_SUBJECT_CLAIM":           "sub",
-		"IDP_NAME_CLAIMS":             "name,preferred_username",
 		"OTEL_EXPORTER_OTLP_ENDPOINT": "http://alloy:4318",
 		"AUTH_DEV_USERS":              "dev@example.com:password",
+		"SECRET_BRAND":                "plat5",
 	} {
 		if e[k] != want {
 			t.Errorf("%s = %q, want %q", k, e[k], want)
 		}
 	}
+	ov := s.override()
+	for _, want := range []string{
+		`AUTH_ISSUER: "http://localhost:5401"`,
+		`AUTH_JWKS_URI: "http://auth:5000/.well-known/jwks.json"`,
+		`AUTH_ALLOWED_AUDIENCES: "plat5"`,
+		`AUTH_SUBJECT_CLAIM: "sub"`,
+		`AUTH_NAME_CLAIMS: "name,preferred_username"`,
+	} {
+		if !strings.Contains(ov, want) {
+			t.Errorf("override missing %s:\n%s", want, ov)
+		}
+	}
+	if strings.Contains(ov, "IDP_CONFIG_FILE") {
+		t.Errorf("local auth override must not set IDP_CONFIG_FILE:\n%s", ov)
+	}
 }
 
-func TestEnvWithOwnIdP(t *testing.T) {
-	s := newStack(t, `versions: {plat5: v0.8.0}
+func TestOverrideWithIDPConfigFile(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "idp.yml"), `issuers:
+  - name: auth0
+    issuer: https://idp.test
+    jwks_uri: https://idp.test/jwks
+    audiences: [api]
+`)
+	f, err := config.Parse([]byte(`versions: {plat5: v0.8.0}
 modules: {auth: false, operator: false}
 observability: {mode: off}
-idp: {issuer: "https://idp.test", jwks_uri: "https://idp.test/jwks", audiences: [api]}
-`)
-	e := env(s)
-	if e["IDP_ISSUER"] != "https://idp.test" || e["IDP_SUBJECT_CLAIM"] != "sub" || e["IDP_NAME_CLAIMS"] != "name,preferred_username" || e["OTEL_EXPORTER_OTLP_ENDPOINT"] != "" {
-		t.Fatalf("%v", e)
+idp_config: ./idp.yml
+`))
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	// Explicit empty name_claims emits "" to disable name seeding.
-	s = newStack(t, `versions: {plat5: v0.8.0}
-modules: {auth: false, operator: false}
-observability: {mode: off}
-idp: {issuer: "https://idp.test", jwks_uri: "https://idp.test/jwks", audiences: [api], name_claims: []}
-`)
-	if got := env(s)["IDP_NAME_CLAIMS"]; got != "" {
-		t.Fatalf("empty name_claims: got %q, want empty", got)
+	r, err := config.Resolve(f, filepath.Join(dir, config.FileName), config.Overrides{})
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	// Custom name_claims joins entries with commas.
-	s = newStack(t, `versions: {plat5: v0.8.0}
-modules: {auth: false, operator: false}
-observability: {mode: off}
-idp: {issuer: "https://idp.test", jwks_uri: "https://idp.test/jwks", audiences: [api], name_claims: [given_name, nickname]}
-`)
-	if got := env(s)["IDP_NAME_CLAIMS"]; got != "given_name,nickname" {
-		t.Fatalf("custom name_claims: got %q", got)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	s, err := New(r, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Prepare(); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	ov := s.override()
+	if !strings.Contains(ov, `IDP_CONFIG_FILE: "/config/idp.yml"`) || !strings.Contains(ov, filepath.Join(dir, "idp.yml")+":/config/idp.yml:ro") {
+		t.Fatalf("expected IDP_CONFIG_FILE mount in override:\n%s", ov)
+	}
+	if strings.Contains(ov, "AUTH_ISSUER:") || strings.Contains(ov, "AUTH_JWKS_URI:") {
+		t.Fatalf("IDP_CONFIG_FILE mode must not emit single-issuer AUTH_* vars:\n%s", ov)
 	}
 }
 
@@ -142,11 +161,17 @@ func TestOverride(t *testing.T) {
 	s := newStack(t, allOn+"source: {plat5: ../plat5, auth: ../auth}\notel: {endpoint: \"http://host.docker.internal:4318\"}\n")
 	s.OnHost = []string{"web", "api"}
 	o := s.override()
+	plat5Dir := filepath.Join(s.Config.Dir, "../plat5")
 	for _, want := range []string{
 		"auth-theme.json:/config/theme.json:ro",
+		"image: plat5-source/control-plane:demo",
+		"image: plat5-source/control-plane-migrate:demo",
 		"image: plat5-source/gateway:demo",
+		"image: plat5-source/identity:demo",
+		"image: plat5-source/identity-migrate:demo",
 		"image: plat5-source/auth:demo",
-		"additional_contexts:\n        schema: \"" + filepath.Join(s.Config.Dir, "../plat5/schema") + "\"",
+		"image: plat5-source/auth-migrate:demo",
+		"additional_contexts:\n        plat5: \"" + plat5Dir + "\"",
 		"host.docker.internal:host-gateway",
 		"      - \"api:host-gateway\"\n      - \"web:host-gateway\"\n",
 	} {
@@ -154,15 +179,13 @@ func TestOverride(t *testing.T) {
 			t.Errorf("override missing %q:\n%s", want, o)
 		}
 	}
-	// Both gateway and operator get host aliases when running -x app.
 	if strings.Count(o, "      - \"api:host-gateway\"\n      - \"web:host-gateway\"\n") != 2 {
 		t.Errorf("want host aliases on both gateway and operator:\n%s", o)
 	}
-	// Only the control plane compiles the schema in.
-	if strings.Count(o, "additional_contexts:") != 1 {
-		t.Errorf("want the schema context on the control plane only:\n%s", o)
+	// Both control-plane and control-plane-migrate use the plat5 named context.
+	if strings.Count(o, "additional_contexts:") != 2 {
+		t.Errorf("want plat5 additional_contexts on control-plane and control-plane-migrate:\n%s", o)
 	}
-	// Each service appears once: a duplicate key is invalid YAML.
 	if strings.Count(o, "\n  auth:\n") != 1 || strings.Count(o, "\n  gateway:\n") != 1 {
 		t.Fatalf("service repeated:\n%s", o)
 	}
@@ -187,17 +210,23 @@ func TestAppEnv(t *testing.T) {
 	}
 }
 
-func TestGatewayOverridesAndCORS(t *testing.T) {
+func TestDotEnvRuntimeOverridesAndUpstreamSigning(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	yml := allOn + `gateway:
-  scope_claim: scope
-  audit_mode: async
-  rate_limit_enabled: false
-  upstream_signing: true
-  cors_allowed_headers: ["X-Custom"]
-`
-	f, err := config.Parse([]byte(yml))
+	seed := make([]byte, ed25519.SeedSize)
+	for i := range seed {
+		seed[i] = byte(i + 1)
+	}
+	seedB64 := base64.RawURLEncoding.EncodeToString(seed)
+	writeFile(t, filepath.Join(dir, ".env.local"),
+		"AUTH_SCOPE_CLAIM=scope\n"+
+			"AUDIT_MODE=async\n"+
+			"RATE_LIMIT_ENABLED=false\n"+
+			"CORS_ALLOWED_HEADERS=X-Custom\n"+
+			"SECRET_BRAND=acme\n"+
+			"UPSTREAM_SIGNING_KEY="+seedB64+"\n",
+	)
+	f, err := config.Parse([]byte(allOn))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,26 +245,19 @@ func TestGatewayOverridesAndCORS(t *testing.T) {
 	if e["CORS_ALLOWED_ORIGINS"] != "http://localhost:3001" {
 		t.Errorf("CORS_ALLOWED_ORIGINS = %q, want http://localhost:3001", e["CORS_ALLOWED_ORIGINS"])
 	}
-	if e["CORS_ALLOWED_HEADERS"] != "X-Custom" {
-		t.Errorf("CORS_ALLOWED_HEADERS = %q, want X-Custom", e["CORS_ALLOWED_HEADERS"])
+	if e["CORS_ALLOWED_HEADERS"] != "X-Custom" || e["AUDIT_MODE"] != "async" || e["RATE_LIMIT_ENABLED"] != "false" || e["SECRET_BRAND"] != "acme" {
+		t.Errorf("env = %+v", e)
 	}
 	ov := s.override()
-	for _, want := range []string{
-		`AUTH_SCOPE_CLAIM: "scope"`,
-		`AUDIT_MODE: "async"`,
-		`RATE_LIMIT_ENABLED: "false"`,
-		`UPSTREAM_SIGNING_KEY: "`,
-	} {
-		if !strings.Contains(ov, want) {
-			t.Errorf("override missing %s:\n%s", want, ov)
-		}
+	if !strings.Contains(ov, `AUTH_SCOPE_CLAIM: "scope"`) {
+		t.Errorf("override missing AUTH_SCOPE_CLAIM:\n%s", ov)
 	}
-	if strings.Count(ov, `UPSTREAM_SIGNING_KEY: "`) != 2 {
+	if strings.Count(ov, `UPSTREAM_SIGNING_KEY: "`+seedB64+`"`) != 2 {
 		t.Errorf("want UPSTREAM_SIGNING_KEY on both gateway and operator:\n%s", ov)
 	}
 	appEnv := strings.Join(s.AppEnv(), " ")
 	if !strings.Contains(appEnv, "PLAT5_UPSTREAM_SIGNING_PUBLIC_KEY=") {
-		t.Errorf("app env missing PLAT5_UPSTREAM_SIGNING_PUBLIC_KEY: %s", appEnv)
+		t.Errorf("app env missing derived PLAT5_UPSTREAM_SIGNING_PUBLIC_KEY: %s", appEnv)
 	}
 }
 
@@ -247,16 +269,28 @@ func TestComposeConfig(t *testing.T) {
 	if err := exec.Command("docker", "compose", "version").Run(); err != nil {
 		t.Skip("docker compose not available")
 	}
+	idpDir := t.TempDir()
+	writeFile(t, filepath.Join(idpDir, "idp.yml"), "issuers:\n  - name: test\n    issuer: https://idp.test\n    jwks_uri: https://idp.test/jwks\n    audiences: [api]\n    name_claims: []\n")
+	fIDP, err := config.Parse([]byte("versions: {plat5: v0.8.0}\nmodules: {auth: false, operator: false}\nobservability: {mode: off}\nidp_config: ./idp.yml\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rIDP, err := config.Resolve(fIDP, filepath.Join(idpDir, config.FileName), config.Overrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	sIDP, err := New(rIDP, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	for name, s := range map[string]*Stack{
 		"all":          newStack(t, allOn+"source: {plat5: ../plat5}\n"),
 		"core":         newStack(t, allOn, "observability"),
 		"no-operator":  newStack(t, allOn, "operator"),
 		"operator-src": newStack(t, allOn+"source: {operator: ../operator, auth: ../auth}\n"),
-		"own-idp-no-name": newStack(t, `versions: {plat5: v0.8.0}
-modules: {auth: false, operator: false}
-observability: {mode: off}
-idp: {issuer: "https://idp.test", jwks_uri: "https://idp.test/jwks", audiences: [api], name_claims: []}
-`),
+		"own-idp-file": sIDP,
 	} {
 		if err := s.Prepare(); err != nil {
 			t.Fatal(err)
@@ -307,8 +341,6 @@ func TestAppOverride(t *testing.T) {
 	}
 }
 
-// withConsole is allOn with the operator console, in a project dir whose route
-// file and console compose file exist.
 func withConsole(t *testing.T, extra string, exclude ...string) *Stack {
 	t.Helper()
 	dir := t.TempDir()
@@ -342,8 +374,6 @@ func writeFile(t *testing.T, path, body string) {
 	}
 }
 
-// The operator module: its ports, the operator IdP's allowlists from the
-// console's origin, its dev login, and its pin.
 func TestOperatorEnv(t *testing.T) {
 	s := withConsole(t, "")
 	e := env(s)
@@ -376,8 +406,6 @@ func TestOperatorEnv(t *testing.T) {
 	}
 }
 
-// -x operator and modules.operator: false run none of it, and leave the
-// console's services out of the app.
 func TestOperatorOff(t *testing.T) {
 	for name, s := range map[string]*Stack{
 		"-x operator":      withConsole(t, "", "operator"),
@@ -418,15 +446,19 @@ func TestCheckOperator(t *testing.T) {
 	if err := s.CheckOperator(); err == nil || !strings.Contains(err.Error(), "operator.config") {
 		t.Fatalf("bad yaml: %v", err)
 	}
-	writeFile(t, filepath.Join(s.Config.Dir, "operator.yml"), "services:\n  api: {}\n")
-	if err := s.CheckOperator(); err == nil || !strings.Contains(err.Error(), "services.api.url") {
-		t.Fatalf("missing url: %v", err)
+	// Reject legacy non-portable keys in operator.yml.
+	writeFile(t, filepath.Join(s.Config.Dir, "operator.yml"), "control_plane:\n  url: http://control-plane:5003\n")
+	if err := s.CheckOperator(); err == nil || !strings.Contains(err.Error(), "control_plane:") {
+		t.Fatalf("legacy control_plane should be rejected: %v", err)
+	}
+	writeFile(t, filepath.Join(s.Config.Dir, "operator.yml"), "authorizer:\n  mode: authzen\n  url: http://cerbos:3592\n")
+	if err := s.CheckOperator(); err == nil || !strings.Contains(err.Error(), "authorizer.url") {
+		t.Fatalf("legacy authorizer.url should be rejected: %v", err)
 	}
 	writeFile(t, filepath.Join(s.Config.Dir, "operator.yml"), "services:\n  api: {url: http://api:3000}\nauthorizer: {mode: disabled}\n")
 	if err := s.CheckOperator(); err != nil {
 		t.Fatalf("valid config: %v", err)
 	}
-	// OperatorConfigChanged: false before first Prepare, false when unchanged, true after edit.
 	if s.OperatorConfigChanged() {
 		t.Fatal("fresh stack should not report changed")
 	}
@@ -442,9 +474,6 @@ func TestCheckOperator(t *testing.T) {
 	}
 }
 
-// The override mounts operator.yml as the gateway's CONFIG_FILE, labels
-// it with the file's hash so a changed config recreates the gateway, themes the
-// operator IdP, and builds operator's images from a checkout.
 func TestOperatorOverride(t *testing.T) {
 	s := withConsole(t, "source: {operator: ../operator, auth: ../auth}\n")
 	o := s.override()
@@ -456,6 +485,7 @@ func TestOperatorOverride(t *testing.T) {
 		"image: plat5-source/operator-audit:demo",
 		"image: plat5-source/operator-audit-migrate:demo",
 		"image: plat5-source/operator-auth:demo",
+		"image: plat5-source/operator-auth-migrate:demo",
 		"      target: operator-audit\n",
 	} {
 		if !strings.Contains(o, want) {
@@ -467,9 +497,6 @@ func TestOperatorOverride(t *testing.T) {
 	}
 }
 
-// The generated compose project runs operator as operator's compose does: the
-// route file mounted, identity on Plat5's network, the operator IdP's issuer,
-// and operator-audit on the shared Postgres's operator database.
 func TestOperatorComposeConfig(t *testing.T) {
 	if err := exec.Command("docker", "compose", "version").Run(); err != nil {
 		t.Skip("docker compose not available")
@@ -512,12 +539,17 @@ func TestOperatorComposeConfig(t *testing.T) {
 		t.Errorf("images: %s %s %s", op.Image, cfg.Services["operator-audit"].Image, cfg.Services["operator-auth"].Image)
 	}
 	for k, want := range map[string]string{
-		"CONFIG_FILE":            "/etc/operator/operator.yml",
-		"IDENTITY_URL":           "http://identity:3000",
-		"AUTH_ISSUER":            "http://localhost:5411",
-		"AUTH_ALLOWED_AUDIENCES": "operator-console",
-		"CORS_ALLOWED_ORIGINS":   "http://localhost:5412",
-		"AUDIT_URL":              "http://operator-audit:8005",
+		"CONFIG_FILE":              "/etc/operator/operator.yml",
+		"CONTROL_PLANE_URL":        "http://control-plane:5003",
+		"IDENTITY_URL":             "http://identity:3000",
+		"IDENTITY_INTERNAL_URL":    "http://identity:3001",
+		"PLAT5_AUDIT_URL":          "http://audit:3002",
+		"PLAT5_AUDIT_INTERNAL_URL": "http://audit:3003",
+		"AUTH_ISSUER":              "http://localhost:5411",
+		"AUTH_ALLOWED_AUDIENCES":   "operator-console",
+		"CORS_ALLOWED_ORIGINS":     "http://localhost:5412",
+		"AUDIT_MODE":               "sync",
+		"AUDIT_URL":                "http://operator-audit:8005",
 	} {
 		if op.Environment[k] != want {
 			t.Errorf("operator %s = %q, want %q", k, op.Environment[k], want)
@@ -537,13 +569,14 @@ func TestOperatorComposeConfig(t *testing.T) {
 		t.Errorf("operator-audit's database: %v", cfg.Services["operator-audit"].Environment)
 	}
 	auth := cfg.Services["operator-auth"].Environment
-	if auth["PUBLIC_ISSUER_URL"] != "http://localhost:5411" || auth["AUTH_ALLOWED_REDIRECT_URIS"] != "http://localhost:5412/callback" || auth["AUTH_TOKEN_EMAIL"] != "true" || auth["AUTH_THEME_FILE"] != "/config/theme.json" {
+	if auth["PUBLIC_ISSUER_URL"] != "http://localhost:5411" || auth["AUTH_ALLOWED_REDIRECT_URIS"] != "http://localhost:5412/callback" || auth["AUTH_THEME_FILE"] != "/config/theme.json" {
 		t.Errorf("operator-auth: %v", auth)
+	}
+	if !strings.Contains(auth["DATABASE_URL"], "auth_app:auth_app@postgres:5432/operator_auth?") {
+		t.Errorf("operator-auth should use least-privilege auth_app role: %v", auth["DATABASE_URL"])
 	}
 }
 
-// appProject is the compose project docker compose runs r as, from its own
-// config: what its containers, volumes and images are named after.
 func appProject(t *testing.T, r compose.Runner, withP bool) string {
 	t.Helper()
 	args := []string{"compose"}
@@ -556,7 +589,6 @@ func appProject(t *testing.T, r compose.Runner, withP bool) string {
 	}
 	cmd := exec.Command("docker", append(args, "config", "--format", "json")...)
 	cmd.Dir = r.Dir
-	// The app's env, and no COMPOSE_PROJECT_NAME from the shell running the test.
 	cmd.Env = append(os.Environ(), append(r.Env, "COMPOSE_PROJECT_NAME=")...)
 	out, err := cmd.Output()
 	if err != nil {
@@ -578,8 +610,6 @@ func needCompose(t *testing.T) {
 	}
 }
 
-// appIn is a project in parent/folder with an app compose file, and plat5.local.yml's
-// project_id line (empty: the default id).
 func appIn(t *testing.T, parent, folder, idLine string) *Stack {
 	t.Helper()
 	dir := filepath.Join(parent, folder)
@@ -600,8 +630,6 @@ func appIn(t *testing.T, parent, folder, idLine string) *Stack {
 	return s
 }
 
-// Two folders with the same name and different ids run separate app projects,
-// each named after its id, from plat5.local.yml's file and an earlier start's alike.
 func TestAppProjectIsProjectID(t *testing.T) {
 	a := appIn(t, t.TempDir(), "app", "project_id: a-app\n")
 	b := appIn(t, t.TempDir(), "app", "project_id: b-app\n")
@@ -617,8 +645,6 @@ func TestAppProjectIsProjectID(t *testing.T) {
 	}
 }
 
-// A project on the default id keeps the app project compose names its folder's
-// file without -p, whatever the folder's name.
 func TestDefaultIDAppProjectUnchanged(t *testing.T) {
 	needCompose(t)
 	parent := t.TempDir()
@@ -633,32 +659,50 @@ func TestDefaultIDAppProjectUnchanged(t *testing.T) {
 }
 
 func TestExternalOperatorIdPAndAlloyOnlyAndAppEnv(t *testing.T) {
-	s := newStack(t, `project_id: ext
-versions: {plat5: v0.18.0, operator: v0.9.0}
-modules: {auth: false}
-infra: {compose: ./docker-compose.infra.yml}
-idp:
-  issuer: https://acme.us.auth0.com/
-  jwks_uri: https://acme.us.auth0.com/.well-known/jwks.json
-  audiences: [https://api.acme.com]
-  client_id: spa-client
-  subject_claim: sub
-operator:
-  config: ./operator.yml
-  idp:
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "idp", "idp.yml"), `issuers:
+  - name: auth0
+    issuer: https://acme.us.auth0.com/
+    jwks_uri: https://acme.us.auth0.com/.well-known/jwks.json
+    audiences: [https://api.acme.com]
+    subject_claim: sub
+`)
+	writeFile(t, filepath.Join(dir, "operator-idp", "idp.yml"), `issuers:
+  - name: okta
     issuer: https://acme.okta.com/oauth2/default
     jwks_uri: https://acme.okta.com/oauth2/default/v1/keys
     audiences: [plat5-operator]
-    client_id: op-client
+`)
+	writeFile(t, filepath.Join(dir, ".env.local"), "PLAT5_AUTH_CLIENT_ID=spa-client\nPLAT5_OPERATOR_CLIENT_ID=op-client\n")
+	f, err := config.Parse([]byte(`project_id: ext
+versions: {plat5: v0.18.0, operator: v0.9.0}
+modules: {auth: false}
+infra: {compose: ./docker-compose.infra.yml}
+idp_config: ./idp/idp.yml
+operator_idp_config: ./operator-idp/idp.yml
+operator:
+  config: ./operator.yml
 observability:
   mode: alloy-only
 otel:
   endpoint: https://otlp.grafana.net/otlp
   headers:
     Authorization: "Basic abc"
-`)
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := config.Resolve(f, filepath.Join(dir, config.FileName), config.Overrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	s, err := New(r, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if s.HasLocalOperatorAuth() {
-		t.Fatal("external operator.idp must disable local operator-auth")
+		t.Fatal("external operator_idp_config must disable local operator-auth")
 	}
 	if s.HasLocalLGTM() {
 		t.Fatal("alloy-only mode must disable local lgtm")
@@ -670,21 +714,20 @@ otel:
 		t.Fatalf("alloy-only should not claim grafana port: %v", s.Ports())
 	}
 	if _, hasOpAuth := s.Ports()["operator_auth"]; hasOpAuth {
-		t.Fatalf("external operator.idp should not claim operator_auth port: %v", s.Ports())
+		t.Fatalf("external operator_idp_config should not claim operator_auth port: %v", s.Ports())
 	}
 	e := env(s)
 	for k, want := range map[string]string{
-		"OPERATOR_AUTH_ISSUER":      "https://acme.okta.com/oauth2/default",
-		"OPERATOR_AUTH_JWKS_URI":    "https://acme.okta.com/oauth2/default/v1/keys",
-		"OPERATOR_AUTH_AUDIENCES":   "plat5-operator",
-		"OPERATOR_AUTH_ID_CLAIM":    "sub",
-		"OPERATOR_AUTH_EMAIL_CLAIM": "email",
-		"REMOTE_OTLP_ENDPOINT":      "https://otlp.grafana.net/otlp",
-		"REMOTE_OTLP_HEADERS_JSON":  `{"Authorization":"Basic abc"}`,
+		"REMOTE_OTLP_ENDPOINT":     "https://otlp.grafana.net/otlp",
+		"REMOTE_OTLP_HEADERS_JSON": `{"Authorization":"Basic abc"}`,
 	} {
 		if e[k] != want {
 			t.Errorf("env %s = %q, want %q", k, e[k], want)
 		}
+	}
+	ov := s.override()
+	if strings.Count(ov, `IDP_CONFIG_FILE: "/config/idp.yml"`) != 2 {
+		t.Fatalf("expected IDP_CONFIG_FILE on both gateway and operator:\n%s", ov)
 	}
 	appEnv := map[string]string{}
 	for _, kv := range s.AppEnv() {
@@ -709,17 +752,10 @@ otel:
 	}
 }
 
-func TestOverrideInjectsOperatorAuthorizerTokenEnv(t *testing.T) {
+func TestEnvForwardsOperatorAuthorizerTokenWithProcessPrecedence(t *testing.T) {
 	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "operator.yml"), `services:
-  identity:
-    url: http://identity:3000
-authorizer:
-  mode: authzen
-  url: https://pdp.example.com
-  token_env: OPERATOR_AUTHORIZER_TOKEN
-`)
-	writeFile(t, filepath.Join(dir, ".env.local"), "OPERATOR_AUTHORIZER_TOKEN=from-dotenv-secret\n")
+	writeFile(t, filepath.Join(dir, "operator.yml"), "services:\n  identity:\n    url: http://identity:3000\nauthorizer:\n  mode: authzen\n")
+	writeFile(t, filepath.Join(dir, ".env.local"), "OPERATOR_AUTHORIZER_URL=https://pdp.example.com\nOPERATOR_AUTHORIZER_TOKEN=from-dotenv-secret\n")
 
 	f, err := config.Parse([]byte(`project_id: op-tok
 versions: {plat5: v0.20.0, auth: v0.4.2, operator: v0.10.0}
@@ -739,17 +775,13 @@ operator:
 		t.Fatal(err)
 	}
 
-	// From .env.local when not set in process env.
-	over := s.override()
-	if !strings.Contains(over, `OPERATOR_AUTHORIZER_TOKEN: "from-dotenv-secret"`) {
-		t.Fatalf("expected OPERATOR_AUTHORIZER_TOKEN from .env.local in override:\n%s", over)
+	if got := env(s)["OPERATOR_AUTHORIZER_TOKEN"]; got != "from-dotenv-secret" {
+		t.Fatalf("OPERATOR_AUTHORIZER_TOKEN = %q, want from-dotenv-secret", got)
 	}
 
-	// Process env wins over .env.local.
 	t.Setenv("OPERATOR_AUTHORIZER_TOKEN", "from-process-env")
-	over2 := s.override()
-	if !strings.Contains(over2, `OPERATOR_AUTHORIZER_TOKEN: "from-process-env"`) {
-		t.Fatalf("expected process env override for OPERATOR_AUTHORIZER_TOKEN:\n%s", over2)
+	if got := env(s)["OPERATOR_AUTHORIZER_TOKEN"]; got != "from-process-env" {
+		t.Fatalf("process env override = %q, want from-process-env", got)
 	}
 }
 
@@ -761,10 +793,7 @@ func TestOverrideNoBuildPullPolicy(t *testing.T) {
 	}
 	f, err := config.Parse([]byte(`project_id: nobuild
 modules: {auth: false, operator: false}
-idp:
-  issuer: https://idp.example.com
-  jwks_uri: https://idp.example.com/jwks
-  audiences: [api]
+idp_config: ./idp.yml
 source:
   plat5: ./plat5
 `))
@@ -792,15 +821,8 @@ source:
 
 func TestOverrideEscapesDollarAndWrites0600(t *testing.T) {
 	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "operator.yml"), `services:
-  identity:
-    url: http://identity:3000
-authorizer:
-  mode: authzen
-  url: https://pdp.example.com
-  token_env: OPERATOR_AUTHORIZER_TOKEN
-`)
-	writeFile(t, filepath.Join(dir, ".env.local"), "OPERATOR_AUTHORIZER_TOKEN=p@ss$word${RAW}\nOTEL_TOKEN=tok$1$2\n")
+	writeFile(t, filepath.Join(dir, "operator.yml"), "services:\n  identity:\n    url: http://identity:3000\nauthorizer:\n  mode: authzen\n")
+	writeFile(t, filepath.Join(dir, ".env.local"), "OTEL_TOKEN=tok$1$2\n")
 
 	f, err := config.Parse([]byte(`project_id: sec-ov
 versions: {plat5: v0.21.0, auth: v0.4.2, operator: v0.10.0}
@@ -826,7 +848,6 @@ operator:
 		t.Fatal(err)
 	}
 
-	// Pre-create override.yml with loose 0644 perms to verify Prepare tightens it to 0600.
 	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -850,9 +871,6 @@ operator:
 		t.Fatal(err)
 	}
 	ov := string(raw)
-	if !strings.Contains(ov, `OPERATOR_AUTHORIZER_TOKEN: "p@ss$$word$${RAW}"`) {
-		t.Fatalf("expected escaped $ in OPERATOR_AUTHORIZER_TOKEN:\n%s", ov)
-	}
 	if !strings.Contains(ov, `OTEL_EXPORTER_OTLP_HEADERS: "Authorization=Bearer tok$$1$$2"`) {
 		t.Fatalf("expected escaped $ in OTEL_EXPORTER_OTLP_HEADERS:\n%s", ov)
 	}
@@ -862,7 +880,8 @@ func TestOverrideOperatorAuthorizerHostGateway(t *testing.T) {
 	mk := func(t *testing.T, authzURL string) string {
 		t.Helper()
 		dir := t.TempDir()
-		writeFile(t, filepath.Join(dir, "operator.yml"), "services:\n  identity:\n    url: http://identity:3000\nauthorizer:\n  mode: authzen\n  url: "+authzURL+"\n")
+		writeFile(t, filepath.Join(dir, "operator.yml"), "services:\n  identity:\n    url: http://identity:3000\nauthorizer:\n  mode: authzen\n")
+		writeFile(t, filepath.Join(dir, ".env.local"), "OPERATOR_AUTHORIZER_URL="+authzURL+"\n")
 		f, err := config.Parse([]byte(`project_id: op-hg
 versions: {plat5: v0.21.0, auth: v0.4.2, operator: v0.10.0}
 operator:
@@ -887,8 +906,8 @@ operator:
 	if !strings.Contains(ovHost, "  operator:\n") || !strings.Contains(ovHost, "    extra_hosts:\n      - \"host.docker.internal:host-gateway\"\n") {
 		t.Fatalf("expected host.docker.internal extra_hosts on operator:\n%s", ovHost)
 	}
-	if strings.Contains(ovHost, "\n  gateway:\n") || strings.Contains(ovHost, "\n  identity:\n") {
-		t.Fatalf("unexpected gateway/identity extra_hosts when only operator authorizer is on host:\n%s", ovHost)
+	if strings.Contains(ovHost, "\n  identity:\n") {
+		t.Fatalf("unexpected identity extra_hosts when only operator authorizer is on host:\n%s", ovHost)
 	}
 
 	ovContainer := mk(t, "http://cerbos:3592")

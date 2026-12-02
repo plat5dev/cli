@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/plat5dev/cli/internal/schema"
+	plat5cfg "github.com/plat5dev/plat5/pkg/config"
 )
 
 // The config API (plat5 docs/reference/api/control-plane.md): dry run, apply,
@@ -89,6 +89,7 @@ type Route struct {
 	RateLimit    []string            `json:"rate_limit"`
 	Audit        bool                `json:"audit"`
 	AllowDeleted bool                `json:"allow_deleted"`
+	RequireJWT   bool                `json:"require_jwt,omitempty"`
 	Resource     *AuthorizerResource `json:"resource,omitempty"`
 }
 
@@ -197,7 +198,7 @@ type WhoAmI struct {
 // field errors for VALIDATION_ERROR, the precondition for PLAN_STALE.
 type ConfigError struct {
 	*APIError
-	Fields  []schema.FieldError
+	Fields  []plat5cfg.FieldError
 	Details map[string]any
 }
 
@@ -349,7 +350,7 @@ func configErr(code int, body []byte) error {
 			m, _ := f.(map[string]any)
 			path, _ := m["path"].(string)
 			msg, _ := m["message"].(string)
-			out.Fields = append(out.Fields, schema.FieldError{Path: path, Message: msg})
+			out.Fields = append(out.Fields, plat5cfg.FieldError{Path: path, Message: msg})
 		}
 	}
 	return out

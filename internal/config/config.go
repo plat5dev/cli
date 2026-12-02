@@ -1,6 +1,7 @@
 // Package config reads plat5.local.yml: how plat5 start runs the project on your
 // machine, and how to reach its control plane. A deployment never reads it; the
-// deployment's config is plat5.yml beside it (internal/plat5yml).
+// portable deployment config is plat5.yml beside it (github.com/plat5dev/plat5/pkg/config),
+// and runtime service settings live in .env.local and portable idp.yml files.
 package config
 
 import (
@@ -16,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/plat5dev/cli/internal/ports"
+	plat5cfg "github.com/plat5dev/plat5/pkg/config"
 	"gopkg.in/yaml.v3"
 )
 
@@ -24,8 +26,7 @@ const (
 	DefaultSecretBrand = "plat5"
 	// DefaultAuthClient is Plat5 Auth's default client, and so the gateway's audience.
 	DefaultAuthClient = "plat5"
-	// DefaultIdPNameClaims is the gateway's default AUTH_NAME_CLAIMS when
-	// idp.name_claims is omitted.
+	// DefaultIdPNameClaims is the gateway's default AUTH_NAME_CLAIMS.
 	DefaultIdPNameClaims = "name,preferred_username"
 )
 
@@ -61,37 +62,18 @@ var Modules = []string{ModuleAuth, ModuleObservability, ModuleOperator}
 // LocalModules is the set of keys allowed under modules: in plat5.local.yml.
 var LocalModules = []string{ModuleAuth, ModuleOperator}
 
-// DefaultPermissionSeparator is the default separator for generated route permissions.
+// DefaultPermissionSeparator is the default separator for route permissions.
 const DefaultPermissionSeparator = ":"
 
-// ValidatePermissionSeparator reports whether sep is an allowed separator for
-// generated route permissions (":", "_", ".", or "-").
+// ValidatePermissionSeparator reports whether sep is an allowed permission separator
+// (":", "_", ".", or "-").
 func ValidatePermissionSeparator(sep string) error {
 	switch sep {
 	case ":", "_", ".", "-":
 		return nil
 	default:
-		return fmt.Errorf("routes.permission_separator: %q (want :, _, ., or -)", sep)
+		return fmt.Errorf("permission_separator: %q (want :, _, ., or -)", sep)
 	}
-}
-
-// ValidateRouteExclude checks and normalizes one routes.exclude entry:
-// "<METHOD> /path" (for example "POST /orgs").
-func ValidateRouteExclude(raw string) (string, error) {
-	fields := strings.Fields(raw)
-	if len(fields) != 2 {
-		return "", fmt.Errorf("routes.exclude: %q must be \"<METHOD> /path\" (for example \"POST /orgs\")", raw)
-	}
-	method, path := fields[0], fields[1]
-	switch method {
-	case "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE":
-	default:
-		return "", fmt.Errorf("routes.exclude: %q has unknown method %q (want GET, HEAD, POST, PUT, PATCH, or DELETE)", raw, method)
-	}
-	if !strings.HasPrefix(path, "/") || strings.ContainsAny(path, "?#") {
-		return "", fmt.Errorf("routes.exclude: %q path must start with / and have no query or fragment", raw)
-	}
-	return method + " " + path, nil
 }
 
 // Image pins: versions: keys, and the repos plat5 init reads the latest tag from.
@@ -117,8 +99,6 @@ const (
 	ConfigFileName = "plat5.yml"
 )
 
-const maxSecretBrandLen = 32
-
 var projectIDInvalid = regexp.MustCompile(`[^a-z0-9_-]+`)
 
 // Observability modes for plat5.local.yml's observability.mode.
@@ -128,46 +108,27 @@ const (
 	ObservabilityOff       = "off"
 )
 
-// DefaultOperatorIDClaim and DefaultOperatorEmailClaim are the operator gateway's
-// default JWT claim paths for external operator IdPs.
-const (
-	DefaultOperatorIDClaim    = "sub"
-	DefaultOperatorEmailClaim = "email"
-)
-
-// File is plat5.local.yml.
+// File is plat5.local.yml — strictly laptop orchestration (no deployment config
+// or production env mirrors; those live in plat5.yml, idp.yml, and .env.local).
 type File struct {
 	// CLI is the oldest CLI the project works with: ">=X.Y.Z" (plat5 init writes it).
-	CLI              string             `yaml:"cli"`
-	ProjectID        string             `yaml:"project_id"`
-	EnvFile          string             `yaml:"env_file"`
-	Versions         map[string]string  `yaml:"versions"`
-	Modules          map[string]bool    `yaml:"modules"`
-	Infra            InfraBlock         `yaml:"infra"`
-	App              AppBlock           `yaml:"app"`
-	ComposeOverrides []string           `yaml:"compose_overrides"`
-	Ports            map[string]int     `yaml:"ports"`
-	AdminToken       string             `yaml:"admin_token"`
-	SecretBrand      string             `yaml:"secret_brand"`
-	Auth             AuthBlock          `yaml:"auth"`
-	IdP              IdPBlock           `yaml:"idp"`
-	Authorizer       AuthorizerBlock    `yaml:"authorizer"`
-	Observability    ObservabilityBlock `yaml:"observability"`
-	Otel             OtelBlock          `yaml:"otel"`
-	Operator         OperatorBlock      `yaml:"operator"`
-	Gateway          GatewayBlock       `yaml:"gateway"`
-	Routes           RoutesBlock        `yaml:"routes"`
-	Source           map[string]string  `yaml:"source"`
-}
-
-// AuthorizerBlock configures external AuthZEN PDP runtime wiring forwarded as
-// AUTHORIZER_* environment variables to gateway and identity.
-type AuthorizerBlock struct {
-	URL              string `yaml:"url"`
-	Token            string `yaml:"token"`
-	Timeout          string `yaml:"timeout"`
-	CacheTTL         string `yaml:"cache_ttl"`
-	NegativeCacheTTL string `yaml:"negative_cache_ttl"`
+	CLI               string             `yaml:"cli"`
+	ProjectID         string             `yaml:"project_id"`
+	EnvFile           string             `yaml:"env_file"`
+	Versions          map[string]string  `yaml:"versions"`
+	Modules           map[string]bool    `yaml:"modules"`
+	Infra             InfraBlock         `yaml:"infra"`
+	App               AppBlock           `yaml:"app"`
+	ComposeOverrides  []string           `yaml:"compose_overrides"`
+	Ports             map[string]int     `yaml:"ports"`
+	AdminToken        string             `yaml:"admin_token"`
+	Auth              AuthBlock          `yaml:"auth"`
+	IdPConfig         string             `yaml:"idp_config"`
+	OperatorIdPConfig string             `yaml:"operator_idp_config"`
+	Observability     ObservabilityBlock `yaml:"observability"`
+	Otel              OtelBlock          `yaml:"otel"`
+	Operator          OperatorBlock      `yaml:"operator"`
+	Source            map[string]string  `yaml:"source"`
 }
 
 // InfraBlock is project-owned local infrastructure (AuthZEN PDPs, local IdPs)
@@ -183,40 +144,13 @@ type ObservabilityBlock struct {
 	Mode string `yaml:"mode"`
 }
 
-// RoutesBlock configures `plat5 routes generate`.
-type RoutesBlock struct {
-	// PermissionSeparator joins permission segments when scaffolding
-	// services/identity.yml and services/audit.yml (":", "_", ".", or "-").
-	PermissionSeparator string `yaml:"permission_separator"`
-	// Exclude omits generated routes permanently (each entry is "<METHOD> /path",
-	// for example "POST /orgs").
-	Exclude []string `yaml:"exclude"`
-}
-
-// GatewayBlock sets optional local gateway runtime behavior in plat5.local.yml.
-type GatewayBlock struct {
-	// ScopeClaim sets AUTH_SCOPE_CLAIM on the gateway.
-	ScopeClaim string `yaml:"scope_claim"`
-	// AuditMode sets AUDIT_MODE ("sync", "async", or "off").
-	AuditMode string `yaml:"audit_mode"`
-	// RateLimitEnabled overrides RATE_LIMIT_ENABLED (nil defaults to true).
-	RateLimitEnabled *bool `yaml:"rate_limit_enabled"`
-	// UpstreamSigning generates a persistent local Ed25519 key in project state
-	// and sets UPSTREAM_SIGNING_KEY on the gateway.
-	UpstreamSigning bool `yaml:"upstream_signing"`
-	// CORSAllowedOrigins overrides CORS_ALLOWED_ORIGINS on the gateway
-	// (defaults to app.web and auth.origins).
-	CORSAllowedOrigins []string `yaml:"cors_allowed_origins"`
-	// CORSAllowedHeaders sets CORS_ALLOWED_HEADERS on the gateway.
-	CORSAllowedHeaders []string `yaml:"cors_allowed_headers"`
-}
-
 // OperatorBlock is what the operator module runs from the project.
 type OperatorBlock struct {
 	// Config is the operator gateway's config file, its CONFIG_FILE (operator.yml).
 	Config string `yaml:"config"`
 	// Auth controls whether local operator-auth runs (nil defaults to true when
-	// operator.idp is unset; false requires operator.idp before plat5 start).
+	// operator_idp_config is unset; false requires operator_idp_config or
+	// OPERATOR_AUTH_ISSUER + OPERATOR_AUTH_AUDIENCES in .env.local).
 	Auth *bool `yaml:"auth"`
 	// Console is the operator console: its compose file, which app.compose
 	// includes and plat5 start runs only with the module, and its browser origin,
@@ -224,24 +158,6 @@ type OperatorBlock struct {
 	Console AppBlock `yaml:"console"`
 	// Origins is more browser origins the operator side allows, beyond the console's.
 	Origins []string `yaml:"origins"`
-	// IdP configures an external operator IdP (Okta, Entra, Auth0, …), turning
-	// off local operator-auth.
-	IdP OperatorIdPBlock `yaml:"idp"`
-}
-
-// OperatorIdPBlock is the external operator IdP when not using local operator-auth.
-type OperatorIdPBlock struct {
-	Issuer             string   `yaml:"issuer"`
-	JWKSURI            string   `yaml:"jwks_uri"`
-	Audiences          []string `yaml:"audiences"`
-	ClientID           string   `yaml:"client_id"`
-	OperatorIDClaim    string   `yaml:"operator_id_claim"`
-	OperatorEmailClaim string   `yaml:"operator_email_claim"`
-}
-
-// AnySet reports whether any operator.idp field is configured.
-func (b OperatorIdPBlock) AnySet() bool {
-	return b.Issuer != "" || b.JWKSURI != "" || len(b.Audiences) > 0 || b.ClientID != "" || b.OperatorIDClaim != "" || b.OperatorEmailClaim != ""
 }
 
 // AppBlock is the project's own app, which plat5 start runs after Plat5.
@@ -258,37 +174,8 @@ type AuthBlock struct {
 	Clients      []string `yaml:"clients"`
 	RedirectURIs []string `yaml:"redirect_uris"`
 	Origins      []string `yaml:"origins"`
-	// ThemeFile is an OpenAuth Theme JSON for the sign-in page.
+	// ThemeFile is a theme JSON for the local Plat5 Auth sign-in page.
 	ThemeFile string `yaml:"theme_file"`
-}
-
-// IdPBlock is the customer IdP when the auth module is off.
-type IdPBlock struct {
-	Issuer    string   `yaml:"issuer"`
-	JWKSURI   string   `yaml:"jwks_uri"`
-	Audiences []string `yaml:"audiences"`
-	// ClientID is the OAuth/OIDC client id forwarded to the customer console.
-	ClientID string `yaml:"client_id"`
-	// SubjectClaim is the dotted claim path for the person's IdP subject.
-	SubjectClaim string `yaml:"subject_claim"`
-	// NameClaims is the ordered JWT claim paths used to seed a person's display
-	// name on first sign-in (AUTH_NAME_CLAIMS). Nil uses DefaultIdPNameClaims;
-	// an empty list [] disables name seeding.
-	NameClaims *[]string `yaml:"name_claims"`
-}
-
-// AnySet reports whether any idp: field is configured.
-func (b IdPBlock) AnySet() bool {
-	return b.Issuer != "" || b.JWKSURI != "" || len(b.Audiences) > 0 || b.ClientID != "" || b.SubjectClaim != "" || b.NameClaims != nil
-}
-
-// NameClaimsEnv is the gateway's AUTH_NAME_CLAIMS value: DefaultIdPNameClaims
-// when omitted (nil), "" when explicitly empty ([]), or the claims joined by commas.
-func (b IdPBlock) NameClaimsEnv() string {
-	if b.NameClaims == nil {
-		return DefaultIdPNameClaims
-	}
-	return strings.Join(*b.NameClaims, ",")
 }
 
 // OtelBlock sends telemetry to your own collector or remote OTLP gateway.
@@ -335,11 +222,17 @@ type Resolved struct {
 
 	AdminToken      string
 	ControlPlaneURL string
-	SecretBrand     string
 
-	Auth         AuthBlock
-	IdP          IdPBlock
-	Authorizer   AuthorizerBlock
+	Auth AuthBlock
+	// IdPConfig is the portable IDP_CONFIG_FILE mounted into gateway when
+	// modules.auth is false (empty when using local Plat5 Auth or single-issuer
+	// AUTH_* env vars in .env.local).
+	IdPConfig string
+	// OperatorIdPConfig is the portable IDP_CONFIG_FILE mounted into operator
+	// when operator.auth is false (empty when using local operator-auth or
+	// single-issuer OPERATOR_AUTH_* env vars in .env.local).
+	OperatorIdPConfig string
+
 	OtelEndpoint string
 	OtelHeaders  map[string]string
 
@@ -352,15 +245,8 @@ type Resolved struct {
 	// OperatorExtraOrigins is operator.origins: more origins the operator side allows.
 	OperatorExtraOrigins []string
 	// OperatorLocalAuth reports whether local operator-auth is enabled (true unless
-	// operator.auth is false or operator.idp configures an external IdP).
+	// operator.auth is false or operator_idp_config configures an external IdP).
 	OperatorLocalAuth bool
-	// OperatorIdP is the external operator IdP when configured (disables operator-auth).
-	OperatorIdP OperatorIdPBlock
-
-	// Gateway holds optional local gateway overrides.
-	Gateway GatewayBlock
-	// Routes holds options for `plat5 routes generate`.
-	Routes RoutesBlock
 
 	// Source is checkouts to build images from, by version key. Absolute.
 	Source map[string]string
@@ -369,9 +255,7 @@ type Resolved struct {
 	ComposeProject string
 	// InfraComposeProject is the project's infra compose project, <project_id>-infra.
 	InfraComposeProject string
-	// AppComposeProject is the app's compose project: the project id. A default
-	// id is the folder's name as compose normalises it, so a project in its own
-	// folder keeps the name compose gives it there.
+	// AppComposeProject is the app's compose project: the project id.
 	AppComposeProject string
 }
 
@@ -518,46 +402,41 @@ func resolveWithEnv(f *File, path string, o Overrides, preloadedEnv map[string]s
 		r.OperatorLocalAuth = *f.Operator.Auth
 	}
 
-	if f.Operator.IdP.AnySet() {
-		if f.Operator.Auth != nil && *f.Operator.Auth {
-			return Resolved{}, fmt.Errorf("operator.idp: is for an external IdP; turn operator.auth off to use it")
-		}
-		r.OperatorLocalAuth = false
-		iss, err := expandValue("operator.idp.issuer", strings.TrimSpace(f.Operator.IdP.Issuer), r.Env)
-		if err != nil {
-			return Resolved{}, err
-		}
-		jwks, err := expandValue("operator.idp.jwks_uri", strings.TrimSpace(f.Operator.IdP.JWKSURI), r.Env)
-		if err != nil {
-			return Resolved{}, err
-		}
-		auds, err := expandSlice("operator.idp.audiences", f.Operator.IdP.Audiences, r.Env)
-		if err != nil {
-			return Resolved{}, err
-		}
-		auds = trimNonEmpty(auds)
-		cid, err := expandValue("operator.idp.client_id", strings.TrimSpace(f.Operator.IdP.ClientID), r.Env)
-		if err != nil {
-			return Resolved{}, err
-		}
+	r.IdPConfig = resolveAgainst(dir, strings.TrimSpace(f.IdPConfig))
+	r.OperatorIdPConfig = resolveAgainst(dir, strings.TrimSpace(f.OperatorIdPConfig))
+
+	if r.Modules[ModuleAuth] && r.IdPConfig != "" {
+		return Resolved{}, fmt.Errorf("idp_config: is for external IdP(s); turn modules.auth off to use it")
+	}
+	if !r.Modules[ModuleAuth] && r.IdPConfig == "" {
+		iss := strings.TrimSpace(r.Env["AUTH_ISSUER"])
+		auds := splitCSV(r.Env["AUTH_ALLOWED_AUDIENCES"])
 		if iss == "" || len(auds) == 0 {
-			return Resolved{}, fmt.Errorf("operator.idp: issuer and audiences are required")
+			return Resolved{}, fmt.Errorf("modules.auth is off: set idp_config: in %s (or AUTH_ISSUER and AUTH_ALLOWED_AUDIENCES in %s)", FileName, DefaultEnvFile)
 		}
 		for _, a := range auds {
 			if a == "*" {
-				return Resolved{}, fmt.Errorf("operator.idp.audiences: wildcard \"*\" is not allowed for the operator gateway")
+				return Resolved{}, fmt.Errorf("AUTH_ALLOWED_AUDIENCES: wildcard \"*\" is not allowed")
 			}
 		}
-		r.OperatorIdP = OperatorIdPBlock{
-			Issuer:             iss,
-			JWKSURI:            jwks,
-			Audiences:          auds,
-			ClientID:           cid,
-			OperatorIDClaim:    firstNonEmpty(strings.TrimSpace(f.Operator.IdP.OperatorIDClaim), DefaultOperatorIDClaim),
-			OperatorEmailClaim: firstNonEmpty(strings.TrimSpace(f.Operator.IdP.OperatorEmailClaim), DefaultOperatorEmailClaim),
+	}
+
+	if r.OperatorIdPConfig != "" {
+		if f.Operator.Auth != nil && *f.Operator.Auth {
+			return Resolved{}, fmt.Errorf("operator_idp_config: is for external IdP(s); turn operator.auth off to use it")
 		}
+		r.OperatorLocalAuth = false
 	} else if r.Modules[ModuleOperator] && !r.OperatorLocalAuth {
-		return Resolved{}, fmt.Errorf("operator.auth is off: set operator.idp.issuer and operator.idp.audiences to your IdP")
+		iss := strings.TrimSpace(r.Env["OPERATOR_AUTH_ISSUER"])
+		auds := splitCSV(r.Env["OPERATOR_AUTH_AUDIENCES"])
+		if iss == "" || len(auds) == 0 {
+			return Resolved{}, fmt.Errorf("operator.auth is off: set operator_idp_config: in %s (or OPERATOR_AUTH_ISSUER and OPERATOR_AUTH_AUDIENCES in %s)", FileName, DefaultEnvFile)
+		}
+		for _, a := range auds {
+			if a == "*" {
+				return Resolved{}, fmt.Errorf("OPERATOR_AUTH_AUDIENCES: wildcard \"*\" is not allowed")
+			}
+		}
 	}
 
 	r.InfraCompose = resolveAgainst(dir, strings.TrimSpace(f.Infra.Compose))
@@ -616,10 +495,6 @@ func resolveWithEnv(f *File, path string, o Overrides, preloadedEnv map[string]s
 		r.AdminToken = v
 	}
 
-	if r.SecretBrand, err = parseSecretBrand(firstNonEmpty(f.SecretBrand, DefaultSecretBrand)); err != nil {
-		return Resolved{}, err
-	}
-
 	authClients, err := expandSlice("auth.clients", f.Auth.Clients, r.Env)
 	if err != nil {
 		return Resolved{}, err
@@ -639,83 +514,6 @@ func resolveWithEnv(f *File, path string, o Overrides, preloadedEnv map[string]s
 		ThemeFile:    resolveAgainst(dir, strings.TrimSpace(f.Auth.ThemeFile)),
 	}
 
-	idpIssuer, err := expandValue("idp.issuer", strings.TrimSpace(f.IdP.Issuer), r.Env)
-	if err != nil {
-		return Resolved{}, err
-	}
-	idpJWKS, err := expandValue("idp.jwks_uri", strings.TrimSpace(f.IdP.JWKSURI), r.Env)
-	if err != nil {
-		return Resolved{}, err
-	}
-	idpAudiences, err := expandSlice("idp.audiences", f.IdP.Audiences, r.Env)
-	if err != nil {
-		return Resolved{}, err
-	}
-	idpClientID, err := expandValue("idp.client_id", strings.TrimSpace(f.IdP.ClientID), r.Env)
-	if err != nil {
-		return Resolved{}, err
-	}
-	r.IdP = IdPBlock{
-		Issuer:       idpIssuer,
-		JWKSURI:      idpJWKS,
-		Audiences:    trimNonEmpty(idpAudiences),
-		ClientID:     idpClientID,
-		SubjectClaim: strings.TrimSpace(f.IdP.SubjectClaim),
-	}
-	if r.Modules[ModuleAuth] && (r.IdP.AnySet() || len(f.IdP.Audiences) > 0 || f.IdP.NameClaims != nil) {
-		return Resolved{}, fmt.Errorf("idp: is for your own IdP; turn modules.auth off to use it")
-	}
-	if f.IdP.NameClaims != nil {
-		cleaned := make([]string, 0, len(*f.IdP.NameClaims))
-		for _, s := range *f.IdP.NameClaims {
-			s = strings.TrimSpace(s)
-			if s == "" {
-				return Resolved{}, fmt.Errorf("idp.name_claims: empty claim name")
-			}
-			cleaned = append(cleaned, s)
-		}
-		r.IdP.NameClaims = &cleaned
-	}
-	if !r.Modules[ModuleAuth] && (r.IdP.Issuer == "" || r.IdP.JWKSURI == "" || len(r.IdP.Audiences) == 0) {
-		return Resolved{}, fmt.Errorf("modules.auth is off: set idp.issuer, idp.jwks_uri, and idp.audiences to your IdP")
-	}
-
-	authzURL, err := expandValue("authorizer.url", strings.TrimSpace(f.Authorizer.URL), r.Env)
-	if err != nil {
-		return Resolved{}, err
-	}
-	authzToken, err := expandValue("authorizer.token", strings.TrimSpace(f.Authorizer.Token), r.Env)
-	if err != nil {
-		return Resolved{}, err
-	}
-	authzTimeout, err := expandValue("authorizer.timeout", strings.TrimSpace(f.Authorizer.Timeout), r.Env)
-	if err != nil {
-		return Resolved{}, err
-	}
-	authzCacheTTL, err := expandValue("authorizer.cache_ttl", strings.TrimSpace(f.Authorizer.CacheTTL), r.Env)
-	if err != nil {
-		return Resolved{}, err
-	}
-	authzNegCacheTTL, err := expandValue("authorizer.negative_cache_ttl", strings.TrimSpace(f.Authorizer.NegativeCacheTTL), r.Env)
-	if err != nil {
-		return Resolved{}, err
-	}
-	if authzURL != "" {
-		u, err := url.Parse(authzURL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return Resolved{}, fmt.Errorf("authorizer.url: must be an http:// or https:// URL (got %q)", authzURL)
-		}
-	}
-	if authzToken != "" && authzURL == "" {
-		return Resolved{}, fmt.Errorf("authorizer.token: requires authorizer.url")
-	}
-	r.Authorizer = AuthorizerBlock{
-		URL:              authzURL,
-		Token:            authzToken,
-		Timeout:          authzTimeout,
-		CacheTTL:         authzCacheTTL,
-		NegativeCacheTTL: authzNegCacheTTL,
-	}
 	otelEndpoint, err := expandValue("otel.endpoint", strings.TrimSpace(f.Otel.Endpoint), r.Env)
 	if err != nil {
 		return Resolved{}, err
@@ -733,65 +531,46 @@ func resolveWithEnv(f *File, path string, o Overrides, preloadedEnv map[string]s
 		r.OtelHeaders[k] = ev
 	}
 
-	auditMode := strings.TrimSpace(f.Gateway.AuditMode)
-	if auditMode != "" && auditMode != "sync" && auditMode != "async" && auditMode != "off" {
-		return Resolved{}, fmt.Errorf("gateway.audit_mode: %q (want sync, async, or off)", auditMode)
-	}
-	var corsOrigins []string
-	for _, raw := range f.Gateway.CORSAllowedOrigins {
-		origin, err := parseOrigin(strings.TrimSpace(raw))
-		if err != nil {
-			return Resolved{}, fmt.Errorf("gateway.cors_allowed_origins: %w", err)
-		}
-		corsOrigins = append(corsOrigins, origin)
-	}
-	var corsHeaders []string
-	for _, raw := range f.Gateway.CORSAllowedHeaders {
-		h := strings.TrimSpace(raw)
-		if h == "" {
-			return Resolved{}, fmt.Errorf("gateway.cors_allowed_headers: empty header name")
-		}
-		corsHeaders = append(corsHeaders, h)
-	}
-	r.Gateway = GatewayBlock{
-		ScopeClaim:         strings.TrimSpace(f.Gateway.ScopeClaim),
-		AuditMode:          auditMode,
-		RateLimitEnabled:   f.Gateway.RateLimitEnabled,
-		UpstreamSigning:    f.Gateway.UpstreamSigning,
-		CORSAllowedOrigins: corsOrigins,
-		CORSAllowedHeaders: corsHeaders,
-	}
-	permSep := firstNonEmpty(strings.TrimSpace(f.Routes.PermissionSeparator), DefaultPermissionSeparator)
-	if err := ValidatePermissionSeparator(permSep); err != nil {
-		return Resolved{}, err
-	}
-	var excludes []string
-	for _, raw := range f.Routes.Exclude {
-		norm, err := ValidateRouteExclude(raw)
-		if err != nil {
-			return Resolved{}, err
-		}
-		excludes = append(excludes, norm)
-	}
-	r.Routes = RoutesBlock{
-		PermissionSeparator: permSep,
-		Exclude:             uniq(excludes),
-	}
 	return r, nil
 }
 
 // NeededVersions is the image pins the enabled modules need. The local operator
-// IdP is Plat5 Auth at the auth pin, unless operator.auth is off or operator.idp
-// points at an external IdP.
+// IdP is Plat5 Auth at the auth pin, unless operator.auth is off or
+// operator_idp_config points at an external IdP.
 func (r Resolved) NeededVersions() []string {
 	need := []string{VersionPlat5}
-	if r.Modules[ModuleAuth] || (r.Modules[ModuleOperator] && r.OperatorLocalAuth && !r.OperatorIdP.AnySet()) {
+	if r.Modules[ModuleAuth] || (r.Modules[ModuleOperator] && r.OperatorLocalAuth) {
 		need = append(need, VersionAuth)
 	}
 	if r.Modules[ModuleOperator] {
 		need = append(need, VersionOperator)
 	}
 	return need
+}
+
+// LoadIdPConfig loads and validates idp_config (IDP_CONFIG_FILE) if configured.
+func (r Resolved) LoadIdPConfig() (*plat5cfg.IDPConfig, error) {
+	if r.IdPConfig == "" {
+		return nil, nil
+	}
+	return plat5cfg.LoadIDPConfigFile(r.IdPConfig)
+}
+
+// LoadOperatorIdPConfig loads and validates operator_idp_config (IDP_CONFIG_FILE) if configured.
+func (r Resolved) LoadOperatorIdPConfig() (*plat5cfg.IDPConfig, error) {
+	if r.OperatorIdPConfig == "" {
+		return nil, nil
+	}
+	return plat5cfg.LoadIDPConfigFile(r.OperatorIdPConfig)
+}
+
+// HasExternalIdP reports whether an external customer IdP is configured (via
+// idp_config or AUTH_ISSUER in .env.local).
+func (r Resolved) HasExternalIdP() bool {
+	if r.IdPConfig != "" {
+		return true
+	}
+	return strings.TrimSpace(r.Env["AUTH_ISSUER"]) != "" && len(splitCSV(r.Env["AUTH_ALLOWED_AUDIENCES"])) > 0
 }
 
 // OtelHeadersEnv serializes otel.headers to RFC 4317 OTEL_EXPORTER_OTLP_HEADERS
@@ -832,17 +611,12 @@ func (r Resolved) AuthOrigins() []string {
 }
 
 // GatewayCORSOrigins is CORS_ALLOWED_ORIGINS for the local gateway:
-// gateway.cors_allowed_origins when set, otherwise app.web and auth.origins.
+// CORS_ALLOWED_ORIGINS from .env.local when set, otherwise app.web and auth.origins.
 func (r Resolved) GatewayCORSOrigins() []string {
-	if len(r.Gateway.CORSAllowedOrigins) > 0 {
-		return uniq(r.Gateway.CORSAllowedOrigins)
+	if raw := strings.TrimSpace(r.Env["CORS_ALLOWED_ORIGINS"]); raw != "" {
+		return uniq(trimOrigins(splitCSV(raw)))
 	}
 	return r.AuthOrigins()
-}
-
-// GatewayCORSHeaders is CORS_ALLOWED_HEADERS for the local gateway.
-func (r Resolved) GatewayCORSHeaders() []string {
-	return uniq(r.Gateway.CORSAllowedHeaders)
 }
 
 // AuthRedirectURIs is <origin>/callback for each allowed origin, and any extra.
@@ -977,6 +751,16 @@ func trimOrigins(in []string) []string {
 	return out
 }
 
+func splitCSV(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if s := strings.TrimSpace(part); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func resolveAgainst(base, p string) string {
 	if p == "" {
 		return ""
@@ -990,21 +774,6 @@ func resolveAgainst(base, p string) string {
 		return filepath.Clean(p)
 	}
 	return filepath.Clean(filepath.Join(base, p))
-}
-
-func parseSecretBrand(raw string) (string, error) {
-	s := strings.TrimSpace(raw)
-	if len(s) > maxSecretBrandLen {
-		return "", fmt.Errorf("secret_brand longer than %d characters", maxSecretBrandLen)
-	}
-	for i, c := range s {
-		letter := c >= 'a' && c <= 'z'
-		digit := i > 0 && c >= '0' && c <= '9'
-		if !letter && !digit {
-			return "", fmt.Errorf("secret_brand must be [a-z][a-z0-9]*, max %d", maxSecretBrandLen)
-		}
-	}
-	return s, nil
 }
 
 // SanitizeProjectID is the project id plat5 makes of a name.

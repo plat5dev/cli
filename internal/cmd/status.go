@@ -100,7 +100,7 @@ func printSummary(stk *stack.Stack, st state.State) {
 	if stk.Has(config.ModuleAuth) {
 		w.row("Auth", c.URL(ports.Auth), "sign-up codes: plat5 logs auth | grep code")
 	} else {
-		w.row("IdP", c.IdP.Issuer, "")
+		w.row("IdP", idpSummary(c.IdPConfig, c.Env["AUTH_ISSUER"], c.Dir), "")
 	}
 	w.row("Control plane", c.ControlPlaneURL, "admin token "+c.AdminToken)
 	if stk.Has(config.ModuleOperator) {
@@ -108,7 +108,7 @@ func printSummary(stk *stack.Stack, st state.State) {
 		if stk.HasLocalOperatorAuth() {
 			w.row("Operator IdP", c.URL(ports.OperatorAuth), "")
 		} else {
-			w.row("Operator IdP", c.OperatorIdP.Issuer, "")
+			w.row("Operator IdP", idpSummary(c.OperatorIdPConfig, c.Env["OPERATOR_AUTH_ISSUER"], c.Dir), "")
 		}
 	}
 	if stk.Has(config.ModuleObservability) {
@@ -202,6 +202,13 @@ func (t *table) print() {
 		line := fmt.Sprintf("%-*s  %-*s  %s", w0, l[0], w1, l[1], l[2])
 		fmt.Println(strings.TrimRight(line, " "))
 	}
+}
+
+func idpSummary(cfgPath, envIssuer, baseDir string) string {
+	if cfgPath != "" {
+		return relPath(baseDir, cfgPath)
+	}
+	return strings.TrimSpace(envIssuer)
 }
 
 func relPath(base, p string) string {

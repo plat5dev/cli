@@ -1,6 +1,7 @@
 # Embedded by plat5 CLI: the operator module (operator gateway and operator-audit).
-# Local operator-auth is in operator-auth.yml and included unless operator.idp is set.
-# Pulls ghcr.io/plat5dev/operator and operator-audit at ${OPERATOR_VERSION}.
+# Local operator-auth is in operator-auth.yml unless operator.auth is false or
+# operator_idp_config is set. Pulls ghcr.io/plat5dev/operator and operator-audit
+# at ${OPERATOR_VERSION}.
 services:
   operator:
     image: ghcr.io/plat5dev/operator:${OPERATOR_VERSION:?}
@@ -12,15 +13,17 @@ services:
       - "${OPERATOR_PORT:?}:5004"
     environment:
       CONFIG_FILE: /etc/operator/operator.yml
+      CONTROL_PLANE_URL: http://control-plane:5003
       IDENTITY_URL: http://identity:3000
-      # The operator IdP: local operator-auth, or operator.idp from plat5.local.yml.
-      AUTH_ISSUER: ${OPERATOR_AUTH_ISSUER:?}
-      AUTH_JWKS_URI: ${OPERATOR_AUTH_JWKS_URI:-}
-      AUTH_ALLOWED_AUDIENCES: ${OPERATOR_AUTH_AUDIENCES:?}
-      AUTH_OPERATOR_ID_CLAIM: ${OPERATOR_AUTH_ID_CLAIM:?}
-      AUTH_OPERATOR_EMAIL_CLAIM: ${OPERATOR_AUTH_EMAIL_CLAIM:?}
+      IDENTITY_INTERNAL_URL: http://identity:3001
+      PLAT5_AUDIT_URL: http://audit:3002
+      PLAT5_AUDIT_INTERNAL_URL: http://audit:3003
       CORS_ALLOWED_ORIGINS: ${OPERATOR_ORIGINS:-}
+      AUDIT_MODE: ${OPERATOR_AUDIT_MODE:-sync}
       AUDIT_URL: http://operator-audit:8005
+      AUTHORIZER_URL: ${OPERATOR_AUTHORIZER_URL:-}
+      AUTHORIZER_TOKEN: ${OPERATOR_AUTHORIZER_TOKEN:-}
+      AUTHORIZER_TIMEOUT: ${OPERATOR_AUTHORIZER_TIMEOUT:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       OTEL_METRIC_EXPORT_INTERVAL: "10000"
       OTEL_SERVICE_NAME: operator
