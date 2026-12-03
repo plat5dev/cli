@@ -12,11 +12,12 @@ volumes:
 
 x-otel: &otel
   OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+  OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
   OTEL_METRIC_EXPORT_INTERVAL: "10000"
 
 services:
   postgres:
-    image: postgres:17
+    image: postgres:17.5-alpine
     labels:
       service.name: postgres
       service.namespace: infra
@@ -36,7 +37,7 @@ services:
     restart: unless-stopped
 
   valkey:
-    image: valkey/valkey:8-alpine
+    image: valkey/valkey:8.1-alpine
     labels:
       service.name: valkey
       service.namespace: infra
@@ -69,9 +70,8 @@ services:
     labels:
       service.name: control-plane
       service.namespace: edge
-      metrics.port: "5003"
     ports:
-      - "${CONTROL_PLANE_PORT:?}:5002"
+      - "${PLAT5_BIND_HOST:-127.0.0.1}:${CONTROL_PLANE_PORT:?}:5002"
     environment:
       <<: *otel
       PORT: 5002
@@ -88,7 +88,7 @@ services:
       control-plane-migrate:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:5003/health/ready"]
+      test: ["CMD", "/usr/local/bin/control-plane", "healthcheck"]
       interval: 2s
       timeout: 5s
       retries: 60
@@ -99,9 +99,8 @@ services:
     labels:
       service.name: gateway
       service.namespace: edge
-      metrics.port: "8000"
     ports:
-      - "${GATEWAY_PORT:?}:5001"
+      - "${PLAT5_BIND_HOST:-127.0.0.1}:${GATEWAY_PORT:?}:5001"
     environment:
       <<: *otel
       PORT: 5001
@@ -124,6 +123,8 @@ services:
       AUTHORIZER_TIMEOUT: ${AUTHORIZER_TIMEOUT:-}
       AUTHORIZER_CACHE_TTL: ${AUTHORIZER_CACHE_TTL:-}
       AUTHORIZER_NEGATIVE_CACHE_TTL: ${AUTHORIZER_NEGATIVE_CACHE_TTL:-}
+      UPSTREAM_SIGNING_KEY: ${UPSTREAM_SIGNING_KEY:-}
+      UPSTREAM_SIGNING_KEY_ID: ${UPSTREAM_SIGNING_KEY_ID:-}
       VALKEY_URL: redis://valkey:6379
       CONTROL_PLANE_URL: http://control-plane:5003
       OTEL_SERVICE_NAME: gateway
@@ -143,7 +144,7 @@ services:
       audit:
         condition: service_started
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health/ready"]
+      test: ["CMD", "/usr/local/bin/gateway", "--healthcheck"]
       interval: 2s
       timeout: 5s
       retries: 60
@@ -168,7 +169,6 @@ services:
     labels:
       service.name: identity
       service.namespace: identity
-      metrics.port: "3001"
     environment:
       <<: *otel
       PORT: 3000
@@ -189,7 +189,7 @@ services:
       control-plane:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3001/health/ready"]
+      test: ["CMD", "/usr/local/bin/identity", "healthcheck"]
       interval: 2s
       timeout: 5s
       retries: 60
@@ -215,7 +215,6 @@ services:
     labels:
       service.name: audit
       service.namespace: audit
-      metrics.port: "3003"
     environment:
       <<: *otel
       PORT: 3002
@@ -229,7 +228,7 @@ services:
       audit-migrate:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3003/health/ready"]
+      test: ["CMD", "/usr/local/bin/audit", "healthcheck"]
       interval: 2s
       timeout: 5s
       retries: 60

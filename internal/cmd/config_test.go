@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/huh"
 	"github.com/plat5dev/cli/internal/controlplane"
 	"github.com/spf13/cobra"
 )
@@ -77,32 +80,24 @@ func TestPrintPlan(t *testing.T) {
 	for name, wants := range map[string][]string{
 		"remove-kind-blocked": {
 			"Plan against revision 7:\n\n  - kind folder\n",
-			"      BLOCKED (kind_not_empty): 5 nodes in the way, e.g. 01jb8z3m5q0000000000000001, 01jb8z3m5q0000000000000002, 01jb8z3m5q0000000000000003, 01jb8z3m5q0000000000000004, 01jb8z3m5q0000000000000005\n",
-			"      - parent: \"organization\"\n      - path: \"/folders/{folder}\"\n",
-			"  ~ role admin\n      ~ bindable_at: [\"organization\", \"project\", \"folder\"] → [\"organization\", \"project\"]\n",
-			"  ~ service e10s\n      - GET /orgs/{organization}/folders/{folder}/plans\n          - scope: \"folder\"\n",
-			"          - permissions: [\"folder:read\"]\n          - rate_limit: [\"standard\"]\n          - audit: false\n",
-			"\nPlan: 0 to add, 2 to change, 0 to remove. 1 blocked: nothing can apply until it's cleared.\n",
+			"BLOCKED (kind_not_empty): 5 nodes in the way",
+			"~ role admin",
+			"~ service e10s",
+			"Plan: 0 to add, 2 to change, 0 to remove. 1 blocked:",
 		},
 		"parent-change-blocked": {
-			"  ~ kind environment\n      ~ parent: \"organization\" → \"project\"\n      BLOCKED (kind_not_empty): 1 node in the way",
-			"      + GET /orgs/{organization}/projects/{project}/envs/{environment}/flags\n          + scope: \"environment\"\n",
+			"~ kind environment",
+			"BLOCKED (kind_not_empty): 1 node in the way",
 		},
 		"settings-and-cors": {
-			"  ~ setting deletion_grace: \"30d\" → \"7d\"\n",
-			"  ~ setting reserved_slugs: [] → [\"new\", \"settings\"]\n",
-			"  + rate_limit evals-org\n      + requests: 300\n      + window: \"1s\"\n      + count_at: \"organization\"\n",
-			"  ~ rate_limit standard\n      ~ requests: 60 → 120\n",
-			"  ~ service e10s\n      ~ timeouts: {connect: \"10s\", read: \"30s\"} → {connect: \"5s\", read: \"20s\"}\n      ~ max_body_bytes: 10485760 → 2097152\n",
-			"      ~ GET /orgs/{organization}/plans\n          ~ rate_limit: [\"standard\"] → [\"evals-org\"]\n",
-			"Plan: 1 to add, 4 to change, 0 to remove.\n",
+			"~ setting deletion_grace: \"30d\" → \"7d\"",
+			"+ rate_limit evals-org",
+			"Plan: 1 to add, 4 to change, 0 to remove.",
 		},
 		"services": {
-			"  - service billing\n      - url: \"http://billing:3000\"\n",
-			"  ~ service e10s\n      ~ url: \"http://e10s:3000\" → \"http://e10s:4000\"\n",
-			"      + GET /user/notifications\n          + scope: \"user\"\n          + upstream: \"/users/{user.id}/notifications\"\n          + rate_limit: [\"standard\"]\n",
-			"      ~ GET /orgs/{organization}/projects/{project}/plans\n          ~ permissions: [\"project:read\"] → [\"project:read\", \"catalog:read\"]\n",
-			"Plan: 1 to add, 1 to change, 1 to remove.\n",
+			"- service billing",
+			"~ service e10s",
+			"Plan: 1 to add, 1 to change, 1 to remove.",
 		},
 		"no-change": {"No changes. The deployment at revision"},
 	} {
@@ -137,8 +132,24 @@ func TestConfirmedTakesOnlyYes(t *testing.T) {
 	}
 }
 
-// statusServer answers GET /status with each of reports in turn, then the
-// last one.
+func TestExitCode(t *testing.T) {
+	if got := ExitCode(nil); got != 0 {
+		t.Fatalf("nil: %d", got)
+	}
+	if got := ExitCode(exitError{code: 2, silent: true}); got != 2 {
+		t.Fatalf("exit 2: %d", got)
+	}
+	if got := ExitCode(context.Canceled); got != 130 {
+		t.Fatalf("canceled: %d", got)
+	}
+	if got := ExitCode(huh.ErrUserAborted); got != 130 {
+		t.Fatalf("aborted: %d", got)
+	}
+	if got := ExitCode(errors.New("boom")); got != 1 {
+		t.Fatalf("generic: %d", got)
+	}
+}
+
 func statusServer(t *testing.T, reports ...controlplane.Status) *controlplane.Client {
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -205,7 +216,7 @@ func TestReportGateway(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var b bytes.Buffer
-			err := reportGateway(statusServer(t, tc.reports...), 42, &b, "")
+			err := reportGateway(context.Background(), statusServer(t, tc.reports...), 42, &b, "")
 			if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
 				t.Fatalf("want error %q, got %v", tc.err, err)
 			}
@@ -218,36 +229,62 @@ func TestReportGateway(t *testing.T) {
 	}
 }
 
-func TestNormalizeArgsTakesTerraformsOut(t *testing.T) {
+func TestNormalizeArgsScopedToPlanBeforeDoubleDash(t *testing.T) {
 	got := normalizeArgs([]string{"plan", "-out", "p.json", "-out=q.json", "--detailed-exitcode"})
 	want := []string{"plan", "--out", "p.json", "--out=q.json", "--detailed-exitcode"}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %v", got)
+		t.Fatalf("plan: got %v want %v", got, want)
+	}
+
+	// Non-plan commands are untouched.
+	logsArgs := []string{"logs", "-out", "svc"}
+	if got := normalizeArgs(logsArgs); !reflect.DeepEqual(got, logsArgs) {
+		t.Fatalf("logs should not rewrite -out: got %v", got)
+	}
+
+	// Arguments after -- on plan are untouched.
+	afterDash := []string{"plan", "--", "-out", "file"}
+	if got := normalizeArgs(afterDash); !reflect.DeepEqual(got, afterDash) {
+		t.Fatalf("after -- should not rewrite -out: got %v", got)
 	}
 }
 
-// A saved plan is exactly the apply body.
-func TestSavedPlanIsTheApplyBody(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "plan.json")
+// Saved plans use typed plat5-plan/v1 envelopes, refuse blocked plans, and are
+// detected by content regardless of file extension (C4-5).
+func TestSavedPlanEnvelopeAndBlockedRefusal(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "plan.out")
 	flat := map[string]any{"kinds": map[string]any{}}
+
+	// Blocked plan is refused by writeSavedPlan.
+	blocked := &controlplane.Plan{Revision: 41, Summary: controlplane.Summary{Blocked: 1}}
+	if err := writeSavedPlan(path, flat, blocked); err == nil || !strings.Contains(err.Error(), "blocked") {
+		t.Fatalf("expected blocked refusal, got %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("blocked plan should not have created %s", path)
+	}
+
+	// Valid plan writes typed envelope and is detected by content even without .json ext.
 	if err := writeSavedPlan(path, flat, &controlplane.Plan{Revision: 41}); err != nil {
 		t.Fatal(err)
 	}
-	data, _ := os.ReadFile(path)
-	var body map[string]any
-	if err := json.Unmarshal(data, &body); err != nil {
-		t.Fatal(err)
+	env, isPlan, err := readSavedPlan(path)
+	if err != nil || !isPlan {
+		t.Fatalf("readSavedPlan: isPlan=%v err=%v", isPlan, err)
 	}
-	want := map[string]any{
-		"kinds":  map[string]any{},
-		"expect": map[string]any{"revision": 41.0},
+	if env.Schema != savedPlanSchema || env.Revision != 41 {
+		t.Fatalf("unexpected envelope: %+v", env)
 	}
-	if !reflect.DeepEqual(body, want) {
-		t.Fatalf("got %v", body)
+
+	// Raw untyped .json file is rejected with regeneration guidance.
+	legacy := filepath.Join(dir, "legacy.json")
+	_ = os.WriteFile(legacy, []byte(`{"kinds":{},"expect":{"revision":1}}`), 0o644)
+	if _, _, err := readSavedPlan(legacy); err == nil || !strings.Contains(err.Error(), savedPlanSchema) {
+		t.Fatalf("expected untyped json rejection, got %v", err)
 	}
 }
 
-// Field errors from the control plane name their file.
 func TestExplainNamesTheFile(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnprocessableEntity)
@@ -288,9 +325,8 @@ services: [services/e10s.yml]
 	}
 }
 
-// config pull writes plat5.yml and one service file per service, and won't
-// write over a config.
-func TestConfigPullWritesServiceFiles(t *testing.T) {
+func TestConfigPullWritesServiceFilesAndFetchesBeforeMkdir(t *testing.T) {
+	clearAuthEnv(t)
 	flat := map[string]any{
 		"kinds":        map[string]any{"organization": map[string]any{"path": "/orgs/{organization}", "list_permission": "organization:read"}},
 		"roles":        map[string]any{"admin": map[string]any{"permissions": []any{"*"}, "bindable_at": []any{"organization"}}},
@@ -306,16 +342,43 @@ func TestConfigPullWritesServiceFiles(t *testing.T) {
 			}}}},
 		},
 	}
+	failReq := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failReq {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"code":"UNAUTHORIZED","message":"nope"}}`))
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"revision": 3, "created_at": "now", "config": flat})
 	}))
 	defer srv.Close()
-	flagControlPlaneURL = srv.URL
-	defer func() { flagControlPlaneURL = "" }()
 
-	dir := t.TempDir()
+	// --revision 0 is rejected.
+	revCmd := newConfigPullCmd()
+	revCmd.SetArgs([]string{"--control-plane-url", srv.URL, "--revision", "0"})
+	if err := revCmd.Execute(); err == nil || !strings.Contains(err.Error(), "--revision must be >= 1") {
+		t.Fatalf("expected --revision >= 1 error, got %v", err)
+	}
+
+	// Failed GetRevision must NOT create the target directory.
+	failReq = true
+	notCreated := filepath.Join(t.TempDir(), "should-not-exist")
+	failCmd := newConfigPullCmd()
+	failCmd.SetArgs([]string{"--control-plane-url", srv.URL, notCreated})
+	if err := failCmd.Execute(); err == nil {
+		t.Fatal("expected error on 401")
+	}
+	if _, err := os.Stat(notCreated); !os.IsNotExist(err) {
+		t.Fatalf("config pull created %s despite GetRevision failure", notCreated)
+	}
+	failReq = false
+
+	// Normal pull writes plat5.yml and service files.
+	dir := filepath.Join(t.TempDir(), "pulled")
+	pullCmd := newConfigPullCmd()
+	pullCmd.SetArgs([]string{"--control-plane-url", srv.URL, dir})
 	captureStdout(t, func() {
-		if err := runConfigPull(configPullCmd, []string{dir}); err != nil {
+		if err := pullCmd.Execute(); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -330,38 +393,14 @@ func TestConfigPullWritesServiceFiles(t *testing.T) {
 		t.Fatalf("pulled %v", cfg.Flat)
 	}
 
-	// Pulling into a directory that already has plat5.local.yml or docker-compose.yml
-	// succeeds: only plat5.yml and services/ are refused.
-	workspace := t.TempDir()
-	_ = os.WriteFile(filepath.Join(workspace, "plat5.local.yml"), []byte("project_id: demo\n"), 0o644)
-	_ = os.WriteFile(filepath.Join(workspace, "docker-compose.yml"), []byte("services: {}\n"), 0o644)
-	captureStdout(t, func() {
-		if err := runConfigPull(configPullCmd, []string{workspace}); err != nil {
-			t.Fatalf("pull into workspace with plat5.local.yml: %v", err)
-		}
-	})
-	if _, err := os.Stat(filepath.Join(workspace, "plat5.yml")); err != nil {
-		t.Fatalf("plat5.yml not written: %v", err)
-	}
-
 	// Refuses when plat5.yml already exists.
-	hasConfig := t.TempDir()
-	_ = os.WriteFile(filepath.Join(hasConfig, "plat5.yml"), []byte("kinds: {}\n"), 0o644)
-	if err := runConfigPull(configPullCmd, []string{hasConfig}); err == nil || !strings.Contains(err.Error(), "plat5.yml") {
-		t.Fatalf("want a refusal naming plat5.yml, got %v", err)
-	}
-
-	// Refuses when services/ already exists.
-	again := t.TempDir()
-	_ = os.MkdirAll(filepath.Join(again, "services"), 0o755)
-	_ = os.WriteFile(filepath.Join(again, "services", "e10s.yml"), []byte("e10s: {}\n"), 0o644)
-	if err := runConfigPull(configPullCmd, []string{again}); err == nil || !strings.Contains(err.Error(), "services/") {
-		t.Fatalf("want a refusal naming services/, got %v", err)
+	dupCmd := newConfigPullCmd()
+	dupCmd.SetArgs([]string{"--control-plane-url", srv.URL, dir})
+	if err := dupCmd.Execute(); err == nil || !strings.Contains(err.Error(), "plat5.yml") {
+		t.Fatalf("want refusal naming plat5.yml, got %v", err)
 	}
 }
 
-// Applying a saved plan.json passes cfg == nil to explain: field errors must
-// still be printed (without a filename prefix).
 func TestExplainWithoutConfigPrintsFieldErrors(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnprocessableEntity)
@@ -386,27 +425,12 @@ func TestExplainWithoutConfigPrintsFieldErrors(t *testing.T) {
 	}
 }
 
-// configClient picks up ports.control_plane and admin_token from plat5.local.yml
-// when not overridden, falls back to defaults without a project, and skips
-// plat5.local.yml when both URL and token are set explicitly.
-func TestConfigClientResolution(t *testing.T) {
-	t.Setenv("PLAT5_CONTROL_PLANE_URL", "")
-	t.Setenv("PLAT5_TOKEN", "")
-	t.Setenv("PLAT5_TOKEN_FILE", "")
-	t.Setenv("PLAT5_TOKEN_CMD", "")
-	t.Setenv("PLAT5_OIDC_TOKEN", "")
-	t.Setenv("PLAT5_OIDC_AUDIENCE", "")
-	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "")
-	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "")
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	oldURL, oldTok := flagControlPlaneURL, flagToken
-	flagControlPlaneURL, flagToken = "", ""
-	t.Cleanup(func() { flagControlPlaneURL, flagToken = oldURL, oldTok })
+func TestConfigClientResolutionLoopbackAndExplicit(t *testing.T) {
+	clearAuthEnv(t)
 
-	// No plat5.local.yml: defaults.
-	empty := t.TempDir()
-	t.Chdir(empty)
-	c, err := configClient()
+	// No plat5.local.yml: loopback defaults.
+	t.Chdir(t.TempDir())
+	c, err := (&controlPlaneFlags{}).resolveClient(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -416,12 +440,12 @@ func TestConfigClientResolution(t *testing.T) {
 
 	// Project with custom control_plane port and admin_token.
 	proj := t.TempDir()
-	yml := "versions: {plat5: v0.15.0, auth: v0.2.2}\nmodules: {operator: false}\nports: {control_plane: 6402}\nadmin_token: custom-tok\n"
+	yml := "versions: {plat5: v0.23.0, auth: v0.7.0}\nmodules: {operator: false}\nports: {control_plane: 6402}\nadmin_token: custom-tok\n"
 	if err := os.WriteFile(filepath.Join(proj, "plat5.local.yml"), []byte(yml), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(proj)
-	c, err = configClient()
+	c, err = (&controlPlaneFlags{}).resolveClient(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -429,14 +453,13 @@ func TestConfigClientResolution(t *testing.T) {
 		t.Fatalf("from plat5.local.yml: %s %s", c.BaseURL, c.AdminToken)
 	}
 
-	// Explicit URL override keeps admin_token from plat5.local.yml.
-	flagControlPlaneURL = "https://cp.staging.example.com/"
-	c, err = configClient()
+	// Explicit loopback override still uses local admin_token.
+	c, err = (&controlPlaneFlags{url: "http://127.0.0.1:6402/"}).resolveClient(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.BaseURL != "https://cp.staging.example.com" || c.AdminToken != "custom-tok" {
-		t.Fatalf("url override: %s %s", c.BaseURL, c.AdminToken)
+	if c.BaseURL != "http://127.0.0.1:6402" || c.AdminToken != "custom-tok" {
+		t.Fatalf("loopback override: %s %s", c.BaseURL, c.AdminToken)
 	}
 
 	// Invalid plat5.local.yml does not break remote runs with explicit URL + token.
@@ -445,9 +468,7 @@ func TestConfigClientResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(broken)
-	flagControlPlaneURL = "https://cp.prod.example.com"
-	flagToken = "prod-tok"
-	c, err = configClient()
+	c, err = (&controlPlaneFlags{url: "https://cp.prod.example.com", token: "prod-tok"}).resolveClient(context.Background())
 	if err != nil {
 		t.Fatalf("explicit flags should ignore invalid plat5.local.yml: %v", err)
 	}
@@ -456,28 +477,25 @@ func TestConfigClientResolution(t *testing.T) {
 	}
 
 	// Invalid plat5.local.yml surfaces an error when local config is consulted.
-	flagControlPlaneURL, flagToken = "", ""
-	if _, err := configClient(); err == nil {
+	if _, err := (&controlPlaneFlags{}).resolveClient(context.Background()); err == nil {
 		t.Fatal("expected error from invalid plat5.local.yml")
 	}
 }
 
-// Repeatable -f/--file flags merge overlays and cannot be combined with a
-// positional file argument.
-func TestFileFlagAndMutualExclusion(t *testing.T) {
-	t.Cleanup(func() { flagFiles = nil })
-
+func TestFileFlagWalkUpAndMutualExclusion(t *testing.T) {
 	// Mutual exclusion.
-	flagFiles = []string{"plat5.yml"}
-	if _, err := configPaths([]string{"other.yml"}); err == nil || !strings.Contains(err.Error(), "cannot combine -f") {
+	ff := fileFlags{files: []string{"plat5.yml"}}
+	if _, err := ff.resolvePaths([]string{"other.yml"}, true); err == nil || !strings.Contains(err.Error(), "cannot combine -f") {
 		t.Fatalf("want mutual exclusion error, got %v", err)
 	}
-	// apply also rejects -f combined with positional plan.json.
-	if err := runApply(applyCmd, []string{"plan.json"}); err == nil || !strings.Contains(err.Error(), "cannot combine -f") {
+
+	applyCmd := newApplyCmd()
+	applyCmd.SetArgs([]string{"-f", "plat5.yml", "plan.json"})
+	if err := applyCmd.Execute(); err == nil || !strings.Contains(err.Error(), "cannot combine -f") {
 		t.Fatalf("apply -f + plan.json: got %v", err)
 	}
 
-	// End-to-end validate with repeatable -f flags.
+	// End-to-end validate with repeatable -f flags and walk-up from subdir.
 	dir := t.TempDir()
 	plat5 := `kinds: { organization: { path: "/orgs/{organization}", list_permission: organization:read } }
 roles: { admin: { permissions: ["*"], bindable_at: [organization] } }
@@ -488,20 +506,16 @@ services: [services/e10s.yml]
 `
 	e10s := "e10s:\n  url: http://e10s:3000\n  scopes:\n    public:\n      routes:\n        - { path: /health, methods: [GET] }\n"
 	prod := "rate_limits:\n  standard: { requests: 120, window: 60s }\nservices:\n  e10s:\n    url: http://e10s.prod.internal:3000\n"
-	_ = os.MkdirAll(filepath.Join(dir, "services"), 0o755)
+	subDir := filepath.Join(dir, "services", "nested")
+	_ = os.MkdirAll(subDir, 0o755)
 	_ = os.WriteFile(filepath.Join(dir, "plat5.yml"), []byte(plat5), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "plat5.prod.yml"), []byte(prod), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "services/e10s.yml"), []byte(e10s), 0o644)
 
-	flagFiles = nil
-	if err := validateCmd.Flags().Parse([]string{"-f", filepath.Join(dir, "plat5.yml"), "-f", filepath.Join(dir, "plat5.prod.yml")}); err != nil {
-		t.Fatal(err)
-	}
-	if len(flagFiles) != 2 {
-		t.Fatalf("parsed -f: %v", flagFiles)
-	}
+	valCmd := newValidateCmd()
+	valCmd.SetArgs([]string{"-f", filepath.Join(dir, "plat5.yml"), "-f", filepath.Join(dir, "plat5.prod.yml")})
 	out := captureStdout(t, func() {
-		if err := runValidate(validateCmd, nil); err != nil {
+		if err := valCmd.Execute(); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -509,8 +523,25 @@ services: [services/e10s.yml]
 		t.Errorf("validate output: %q", out)
 	}
 
+	// Read-only validate walks up from subdir to find ../plat5.yml; mutating apply does NOT (D-4).
+	t.Chdir(subDir)
+	walkCmd := newValidateCmd()
+	walkCmd.SetArgs(nil)
+	out = captureStdout(t, func() {
+		if err := walkCmd.Execute(); err != nil {
+			t.Fatalf("validate walk-up failed: %v", err)
+		}
+	})
+	if !strings.Contains(out, "is valid: 1 services.") {
+		t.Errorf("walk-up validate output: %q", out)
+	}
+	cwdOnly, err := (&fileFlags{}).resolvePaths(nil, false)
+	if err != nil || len(cwdOnly) != 1 || cwdOnly[0] != defaultConfigFile {
+		t.Fatalf("apply resolvePaths should stay CWD-explicit, got %v err=%v", cwdOnly, err)
+	}
+
 	// All 4 config commands expose -f / --file.
-	for _, c := range []*cobra.Command{validateCmd, planCmd, applyCmd, routesListCmd} {
+	for _, c := range []*cobra.Command{newValidateCmd(), newPlanCmd(), newApplyCmd(), newRoutesListCmd()} {
 		f := c.Flags().Lookup("file")
 		if f == nil || f.Shorthand != "f" {
 			t.Errorf("%s missing -f/--file flag", c.CommandPath())

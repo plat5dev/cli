@@ -1,5 +1,6 @@
 // Embedded by plat5 CLI: Alloy-only mode forwarding traces, metrics, and Docker
-// logs to a single remote OTLP HTTP endpoint (e.g. Grafana Cloud OTLP Gateway).
+// logs (strictly scoped to this Plat5 project) to a remote OTLP HTTP endpoint
+// (e.g. Grafana Cloud OTLP Gateway).
 
 logging {
   level = "info"
@@ -45,6 +46,13 @@ discovery.docker "containers" {
 discovery.relabel "docker_logs" {
   targets = discovery.docker.containers.targets
 
+  // Never ship logs from unrelated bystander containers on the Docker host (C4-2).
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    regex         = sys.env("PLAT5_LOG_PROJECTS")
+    action        = "keep"
+  }
+
   rule {
     source_labels = ["__meta_docker_container_name"]
     regex         = "/(.*)"
@@ -68,11 +76,55 @@ discovery.relabel "docker_logs" {
     regex         = "(.+)"
     target_label  = "service_namespace"
   }
+
+  rule {
+    target_label = "job"
+    replacement  = "docker"
+  }
 }
 
 loki.source.docker "docker" {
   host       = "unix:///var/run/docker.sock"
   targets    = discovery.relabel.docker_logs.output
+  forward_to = [loki.process.docker.receiver]
+}
+
+loki.process "docker" {
+  stage.match {
+    selector      = "{job=\"docker\"} |~ \"^{\""
+    pipeline_name = "json"
+
+    stage.json {
+      expressions = {
+        level      = "level",
+        message    = "message",
+        timestamp  = "timestamp",
+        trace_id   = "trace_id",
+        span_id    = "span_id",
+        request_id = "request_id",
+      }
+    }
+
+    stage.timestamp {
+      source = "timestamp"
+      format = "RFC3339"
+    }
+
+    stage.labels {
+      values = {
+        level = "level",
+      }
+    }
+
+    stage.structured_metadata {
+      values = {
+        trace_id   = "trace_id",
+        span_id    = "span_id",
+        request_id = "request_id",
+      }
+    }
+  }
+
   forward_to = [otelcol.receiver.loki.default.receiver]
 }
 

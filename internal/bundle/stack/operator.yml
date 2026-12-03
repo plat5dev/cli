@@ -8,9 +8,8 @@ services:
     labels:
       service.name: operator
       service.namespace: operator
-      metrics.port: "8004"
     ports:
-      - "${OPERATOR_PORT:?}:5004"
+      - "${PLAT5_BIND_HOST:-127.0.0.1}:${OPERATOR_PORT:?}:5004"
     environment:
       CONFIG_FILE: /etc/operator/operator.yml
       CONTROL_PLANE_URL: http://control-plane:5003
@@ -18,13 +17,17 @@ services:
       IDENTITY_INTERNAL_URL: http://identity:3001
       PLAT5_AUDIT_URL: http://audit:3002
       PLAT5_AUDIT_INTERNAL_URL: http://audit:3003
+      OPERATOR_AUDIT_URL: http://operator-audit:5005
       CORS_ALLOWED_ORIGINS: ${OPERATOR_ORIGINS:-}
       AUDIT_MODE: ${OPERATOR_AUDIT_MODE:-sync}
       AUDIT_URL: http://operator-audit:8005
       AUTHORIZER_URL: ${OPERATOR_AUTHORIZER_URL:-}
       AUTHORIZER_TOKEN: ${OPERATOR_AUTHORIZER_TOKEN:-}
       AUTHORIZER_TIMEOUT: ${OPERATOR_AUTHORIZER_TIMEOUT:-}
+      OPERATOR_UPSTREAM_SIGNING_KEY: ${OPERATOR_UPSTREAM_SIGNING_KEY:-}
+      OPERATOR_UPSTREAM_SIGNING_KEY_ID: ${OPERATOR_UPSTREAM_SIGNING_KEY_ID:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
       OTEL_METRIC_EXPORT_INTERVAL: "10000"
       OTEL_SERVICE_NAME: operator
       OTEL_RESOURCE_ATTRIBUTES: service.namespace=operator,deployment.environment=local
@@ -36,9 +39,9 @@ services:
       identity:
         condition: service_started
       control-plane:
-        condition: service_started
+        condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8004/health/ready"]
+      test: ["CMD", "/usr/local/bin/operator", "healthcheck"]
       interval: 2s
       timeout: 5s
       retries: 60
@@ -50,11 +53,11 @@ services:
     labels:
       service.name: operator-audit
       service.namespace: operator
-      metrics.port: "8005"
     environment:
       # The writer role: it can add events and their outcomes, never change or delete one.
       DATABASE_URL: postgres://audit_writer:audit_writer@postgres:5432/operator?sslmode=disable
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
       OTEL_METRIC_EXPORT_INTERVAL: "10000"
       OTEL_SERVICE_NAME: operator-audit
       OTEL_RESOURCE_ATTRIBUTES: service.namespace=operator,deployment.environment=local
@@ -64,7 +67,7 @@ services:
       operator-audit-migrate:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8005/health/ready"]
+      test: ["CMD", "/usr/local/bin/operator-audit", "healthcheck"]
       interval: 2s
       timeout: 5s
       retries: 60

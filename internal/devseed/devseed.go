@@ -19,6 +19,11 @@ import (
 	"github.com/plat5dev/cli/internal/state"
 )
 
+const (
+	maxDevSeedBodyBytes = 4 << 20 // 4 MiB
+	maxNodePages        = 100
+)
+
 // RootKind is a root kind of the config and its collection at the gateway:
 // orgs, for /orgs/{organization}.
 type RootKind struct {
@@ -30,18 +35,13 @@ type RootKind struct {
 type Client struct {
 	GatewayURL string
 	AuthURL    string
-	// ClientID is the Auth client the dev token is minted for (the gateway's audience).
-	ClientID string
-	Email    string
-	// Name is the dev person's name, set with PATCH /user while they have none:
-	// local Auth's tokens carry no name.
-	Name string
-	// NodeName is the display_name of the node seeded of each root kind.
-	NodeName string
-	Roots    []RootKind
-	HTTP     *http.Client
-	// Warn gets what the seed skipped and why; nil drops it.
-	Warn func(string)
+	ClientID   string
+	Email      string
+	Name       string
+	NodeName   string
+	Roots      []RootKind
+	HTTP       *http.Client
+	Warn       func(string)
 }
 
 func (c Client) warn(msg string) {
@@ -50,23 +50,47 @@ func (c Client) warn(msg string) {
 	}
 }
 
-func (c Client) http() *http.Client {
-	if c.HTTP != nil {
-		return c.HTTP
-	}
-	return &http.Client{Timeout: 15 * time.Second}
+func noRedirects(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
 }
 
-// Ensure returns working dev data: prev's while its key still works, else new.
-// Nodes are reused by display name, so a lost state file does not make a second one.
-// Either way the dev person ends up named.
+func (c Client) http() *http.Client {
+	if c.HTTP != nil {
+		cp := *c.HTTP
+		if cp.CheckRedirect == nil {
+			cp.CheckRedirect = noRedirects
+		}
+		return &cp
+	}
+	return &http.Client{Timeout: 15 * time.Second, CheckRedirect: noRedirects}
+}
+
+// Ensure returns working dev data: prev's while its key still works (ensuring
+// any newly configured roots too), else re-seeds on 401.
 func Ensure(c Client, prev *state.Dev) (*state.Dev, error) {
-	if prev != nil && prev.Email == c.Email {
-		if u, ok := c.works(prev); ok {
+	if prev != nil && prev.Email == c.Email && prev.Key != "" {
+		u, err := c.checkKey(prev.Key)
+		if err == nil {
 			if err := c.ensureName(prev.Key, u); err != nil {
 				return nil, err
 			}
-			return prev, nil
+			dev := &state.Dev{
+				Email:  prev.Email,
+				UserID: u.ID,
+				Key:    prev.Key,
+			}
+			for _, root := range c.Roots {
+				n, err := c.ensureRoot(prev.Key, root)
+				if err != nil {
+					return nil, err
+				}
+				dev.Nodes = append(dev.Nodes, n)
+			}
+			return dev, nil
+		}
+		// Only fall through to re-seed when the previous key is unauthorized (DB reset/revoked).
+		if !isStatus(err, http.StatusUnauthorized) {
+			return nil, err
 		}
 	}
 	token, err := c.devToken()
@@ -106,6 +130,14 @@ type user struct {
 	Name *string `json:"name"`
 }
 
+func (c Client) checkKey(key string) (user, error) {
+	var u user
+	if err := c.call("GET", "/user", key, nil, &u); err != nil {
+		return user{}, err
+	}
+	return u, nil
+}
+
 // ensureName names the dev person with credential, a token or their key, while
 // they have no name. A name already set, by the seed or by the person, stays.
 func (c Client) ensureName(credential string, u user) error {
@@ -122,7 +154,7 @@ func (c Client) ensureName(credential string, u user) error {
 
 type node struct {
 	ID          string  `json:"id"`
-	Slug        string  `json:"slug"`
+	Slug        *string `json:"slug"`
 	DisplayName string  `json:"display_name"`
 	ParentID    *string `json:"parent_id"`
 }
@@ -132,7 +164,7 @@ type node struct {
 func (c Client) ensureRoot(token string, root RootKind) (state.DevNode, error) {
 	list := "/user/nodes?kind=" + url.QueryEscape(root.Kind)
 	path := list
-	for {
+	for pageNum := 0; pageNum < maxNodePages; pageNum++ {
 		var page struct {
 			Nodes   []node `json:"nodes"`
 			HasMore bool   `json:"has_more"`
@@ -149,6 +181,9 @@ func (c Client) ensureRoot(token string, root RootKind) (state.DevNode, error) {
 			break
 		}
 		path = list + "&starting_after=" + url.QueryEscape(page.Nodes[len(page.Nodes)-1].ID)
+		if pageNum == maxNodePages-1 {
+			return state.DevNode{}, fmt.Errorf("listing %s nodes exceeded %d pages", root.Kind, maxNodePages)
+		}
 	}
 	var n node
 	if err := c.call("POST", "/"+root.Collection, token, map[string]string{"display_name": c.NodeName}, &n); err != nil {
@@ -158,24 +193,36 @@ func (c Client) ensureRoot(token string, root RootKind) (state.DevNode, error) {
 }
 
 func (r RootKind) devNode(n node) state.DevNode {
-	return state.DevNode{Kind: r.Kind, ID: n.ID, Slug: n.Slug, Path: "/" + r.Collection + "/" + n.Slug}
-}
-
-// works reports whether the key still authenticates (the data may have been
-// reset), and the person it acts as.
-func (c Client) works(d *state.Dev) (user, bool) {
-	var u user
-	return u, d.Key != "" && c.call("GET", "/user", d.Key, nil, &u) == nil
+	slug := ""
+	if n.Slug != nil {
+		slug = *n.Slug
+	}
+	segment := slug
+	if segment == "" {
+		segment = n.ID
+	}
+	return state.DevNode{Kind: r.Kind, ID: n.ID, Slug: slug, Path: "/" + r.Collection + "/" + segment}
 }
 
 func (c Client) devToken() (string, error) {
 	body, _ := json.Marshal(map[string]string{"email": c.Email, "client_id": c.ClientID})
-	resp, err := c.http().Post(strings.TrimRight(c.AuthURL, "/")+"/dev/token", "application/json", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(c.AuthURL, "/")+"/dev/token", bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http().Do(req)
 	if err != nil {
 		return "", fmt.Errorf("dev token: %w", err)
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxDevSeedBodyBytes+1))
+	if err != nil {
+		return "", fmt.Errorf("dev token: read response: %w", err)
+	}
+	if len(data) > maxDevSeedBodyBytes {
+		return "", fmt.Errorf("dev token: response exceeded %d bytes", maxDevSeedBodyBytes)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("dev token: %s: %s", resp.Status, strings.TrimSpace(string(data)))
 	}
@@ -212,7 +259,13 @@ func (c Client) call(method, path, credential string, in, out any) error {
 		return fmt.Errorf("%s %s: %w", method, path, err)
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxDevSeedBodyBytes+1))
+	if err != nil {
+		return fmt.Errorf("%s %s: read response: %w", method, path, err)
+	}
+	if len(data) > maxDevSeedBodyBytes {
+		return fmt.Errorf("%s %s: response exceeded %d bytes", method, path, maxDevSeedBodyBytes)
+	}
 	if resp.StatusCode/100 != 2 {
 		return statusError{resp.StatusCode, fmt.Sprintf("%s %s: %s: %s", method, path, resp.Status, strings.TrimSpace(string(data)))}
 	}

@@ -12,67 +12,75 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var (
-	flagLoginIssuer     string
-	flagLoginDeviceCode bool
-	flagLoginNoBrowser  bool
-	flagLogoutAll       bool
-)
+type loginOptions struct {
+	cp         controlPlaneFlags
+	issuer     string
+	deviceCode bool
+	noBrowser  bool
+}
 
-var loginCmd = &cobra.Command{
-	Use:   "login",
-	Short: "Sign in to a control plane via OIDC (PKCE or device code)",
-	Long: `Authenticate interactively against an OIDC-enabled Plat5 control plane.
+type logoutOptions struct {
+	cp  controlPlaneFlags
+	all bool
+}
+
+func newLoginCmd() *cobra.Command {
+	opts := &loginOptions{}
+	cmd := &cobra.Command{
+		Use:   "login",
+		Short: "Sign in to a control plane via OIDC (PKCE or device code)",
+		Long: `Authenticate interactively against an OIDC-enabled Plat5 control plane.
 
 Discovers public CLI OAuth 2.0 metadata from GET /auth/info on the target
 control plane, runs RFC 8252 Authorization Code + PKCE (or RFC 8628 Device
-Authorization Grant with --device-code), and stores the token in
-$XDG_STATE_HOME/plat5/credentials.json (0600).`,
-	Args: cobra.NoArgs,
-	RunE: runLogin,
-}
-
-var logoutCmd = &cobra.Command{
-	Use:   "logout",
-	Short: "Remove cached control-plane login credentials",
-	Args:  cobra.NoArgs,
-	RunE:  runLogout,
-}
-
-var whoamiCmd = &cobra.Command{
-	Use:   "whoami",
-	Short: "Show the verified control-plane identity and access level",
-	Args:  cobra.NoArgs,
-	RunE:  runWhoAmI,
-}
-
-func init() {
-	addControlPlaneURLFlag(loginCmd)
-	addControlPlaneURLFlag(logoutCmd)
-	addControlPlaneFlags(whoamiCmd)
-	loginCmd.Flags().StringVar(&flagLoginIssuer, "issuer", "", "Issuer name from GET /auth/info (required when multiple CLI issuers are configured)")
-	loginCmd.Flags().BoolVar(&flagLoginDeviceCode, "device-code", false, "Use RFC 8628 OAuth 2.0 Device Authorization Grant (for headless/SSH sessions)")
-	loginCmd.Flags().BoolVar(&flagLoginNoBrowser, "no-browser", false, "Print the sign-in URL instead of opening a browser")
-	logoutCmd.Flags().BoolVar(&flagLogoutAll, "all", false, "Remove cached credentials for all control planes")
-}
-
-func resolveControlPlaneURL() (string, error) {
-	url := firstNonEmpty(flagControlPlaneURL, os.Getenv("PLAT5_CONTROL_PLANE_URL"))
-	if url != "" {
-		return strings.TrimRight(url, "/"), nil
+Authorization Grant with --device-code), verifies access via GET /auth/whoami,
+and stores the token in $XDG_STATE_HOME/plat5/credentials.json (0600).`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runLogin(cmd.Context(), opts)
+		},
 	}
-	cfg, err := loadLocalProjectIfPresent("")
-	if err != nil {
-		return "", err
-	}
-	if cfg != nil && cfg.ControlPlaneURL != "" {
-		return strings.TrimRight(cfg.ControlPlaneURL, "/"), nil
-	}
-	return defaultControlPlaneURL, nil
+	opts.cp.addURLFlag(cmd)
+	cmd.Flags().StringVar(&opts.issuer, "issuer", "", "Issuer name from GET /auth/info (required when multiple CLI issuers are configured)")
+	cmd.Flags().BoolVar(&opts.deviceCode, "device-code", false, "Use RFC 8628 OAuth 2.0 Device Authorization Grant (for headless/SSH sessions)")
+	cmd.Flags().BoolVar(&opts.noBrowser, "no-browser", false, "Print the sign-in URL instead of opening a browser")
+	return cmd
 }
 
-func runLogin(cmd *cobra.Command, args []string) error {
-	baseURL, err := resolveControlPlaneURL()
+func newLogoutCmd() *cobra.Command {
+	opts := &logoutOptions{}
+	cmd := &cobra.Command{
+		Use:   "logout",
+		Short: "Remove cached control-plane login credentials",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runLogout(opts)
+		},
+	}
+	opts.cp.addURLFlag(cmd)
+	cmd.Flags().BoolVar(&opts.all, "all", false, "Remove cached credentials for all control planes")
+	return cmd
+}
+
+func newWhoAmICmd() *cobra.Command {
+	cpFlags := &controlPlaneFlags{}
+	cmd := &cobra.Command{
+		Use:   "whoami",
+		Short: "Show the verified control-plane identity and access level",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runWhoAmI(cmd.Context(), cpFlags)
+		},
+	}
+	cpFlags.addFlags(cmd)
+	return cmd
+}
+
+func runLogin(ctx context.Context, opts *loginOptions) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	baseURL, err := opts.cp.resolveURL()
 	if err != nil {
 		return err
 	}
@@ -93,9 +101,9 @@ func runLogin(cmd *cobra.Command, args []string) error {
 	}
 
 	var chosen *controlplane.AuthInfoIssuer
-	if flagLoginIssuer != "" {
+	if opts.issuer != "" {
 		for i := range candidates {
-			if candidates[i].Name == flagLoginIssuer {
+			if candidates[i].Name == opts.issuer {
 				chosen = &candidates[i]
 				break
 			}
@@ -105,7 +113,7 @@ func runLogin(cmd *cobra.Command, args []string) error {
 			for _, c := range candidates {
 				names = append(names, c.Name)
 			}
-			return fmt.Errorf("issuer %q not found among CLI-enabled issuers (%s)", flagLoginIssuer, strings.Join(names, ", "))
+			return fmt.Errorf("issuer %q not found among CLI-enabled issuers (%s)", opts.issuer, strings.Join(names, ", "))
 		}
 	} else if len(candidates) == 1 {
 		chosen = &candidates[0]
@@ -117,7 +125,7 @@ func runLogin(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("multiple CLI issuers configured (%s); pass --issuer <name>", strings.Join(names, ", "))
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	loginCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 
 	params := auth.LoginParams{
@@ -130,18 +138,25 @@ func runLogin(cmd *cobra.Command, args []string) error {
 		AuthorizationEndpoint:       chosen.CLI.AuthorizationEndpoint,
 		TokenEndpoint:               chosen.CLI.TokenEndpoint,
 		DeviceAuthorizationEndpoint: chosen.CLI.DeviceAuthorizationEndpoint,
-		NoBrowser:                   flagLoginNoBrowser,
+		NoBrowser:                   opts.noBrowser,
 		Out:                         os.Stdout,
 	}
 
 	var cred *auth.StoredCredential
-	if flagLoginDeviceCode {
-		cred, err = auth.LoginDeviceCode(ctx, params)
+	if opts.deviceCode {
+		cred, err = auth.LoginDeviceCode(loginCtx, params)
 	} else {
-		cred, err = auth.LoginPKCE(ctx, params)
+		cred, err = auth.LoginPKCE(loginCtx, params)
 	}
 	if err != nil {
 		return err
+	}
+
+	// Verify the token against the target control plane before persisting it.
+	authedCP := controlplane.New(baseURL, cred.ActiveToken())
+	who, err := authedCP.WhoAmI()
+	if err != nil {
+		return fmt.Errorf("control plane at %s rejected the OIDC token (%w); credentials not saved", baseURL, err)
 	}
 
 	store, err := auth.DefaultStore()
@@ -152,28 +167,23 @@ func runLogin(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	authedCP := controlplane.New(baseURL, cred.ActiveToken())
-	if who, err := authedCP.WhoAmI(); err == nil {
-		fmt.Printf("Signed in to %s as %s (%s, access: %s).\n", baseURL, who.Actor.Subject, chosen.Name, who.Access)
-		return nil
-	}
-	fmt.Printf("Saved credentials for %s (%s).\n", baseURL, chosen.Name)
+	fmt.Printf("Signed in to %s as %s (%s, access: %s).\n", baseURL, who.Actor.Subject, chosen.Name, who.Access)
 	return nil
 }
 
-func runLogout(cmd *cobra.Command, args []string) error {
+func runLogout(opts *logoutOptions) error {
 	store, err := auth.DefaultStore()
 	if err != nil {
 		return err
 	}
-	if flagLogoutAll {
+	if opts.all {
 		if err := store.ClearAll(); err != nil {
 			return err
 		}
 		fmt.Println("Cleared all cached control-plane credentials.")
 		return nil
 	}
-	baseURL, err := resolveControlPlaneURL()
+	baseURL, err := opts.cp.resolveURL()
 	if err != nil {
 		return err
 	}
@@ -189,8 +199,8 @@ func runLogout(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func runWhoAmI(cmd *cobra.Command, args []string) error {
-	client, err := configClient()
+func runWhoAmI(ctx context.Context, cpFlags *controlPlaneFlags) error {
+	client, err := cpFlags.resolveClient(ctx)
 	if err != nil {
 		return err
 	}

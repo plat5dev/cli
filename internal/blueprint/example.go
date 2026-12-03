@@ -9,7 +9,9 @@ import (
 	"strings"
 
 	"github.com/plat5dev/cli/internal/config"
-	plat5cfg "github.com/plat5dev/plat5/pkg/config"
+	"github.com/plat5dev/cli/internal/fsutil"
+	plat5auth "github.com/plat5dev/plat5/pkg/config/auth"
+	plat5proj "github.com/plat5dev/plat5/pkg/config/project"
 	"gopkg.in/yaml.v3"
 )
 
@@ -260,6 +262,9 @@ func BuildExample(spec Spec, exampleDir, exampleRef string) (*Plan, error) {
 			}
 			return nil
 		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("example %s contains symlink %q (symlinks are not permitted)", exampleRef, slashRel)
+		}
 		if d.IsDir() || !d.Type().IsRegular() {
 			return nil
 		}
@@ -285,7 +290,7 @@ func BuildExample(spec Spec, exampleDir, exampleRef string) (*Plan, error) {
 			Kind:    OpCreate,
 			Path:    slashRel,
 			Data:    data,
-			Mode:    info.Mode().Perm(),
+			Mode:    fsutil.SafeFilePerm(info.Mode()),
 			Summary: "from example " + exampleRef,
 		}
 		return nil
@@ -302,7 +307,10 @@ func BuildExample(spec Spec, exampleDir, exampleRef string) (*Plan, error) {
 
 	// Stamp project_id, cli floor, versions, and source into plat5.local.yml.
 	if len(localBytes) == 0 {
-		localBytes = baseLocalYML(spec, true)
+		localBytes, err = baseLocalYML(spec, true)
+		if err != nil {
+			return nil, fmt.Errorf("default %s: %w", config.FileName, err)
+		}
 	} else {
 		patch := map[string]any{
 			"project_id": spec.ProjectID,
@@ -408,12 +416,16 @@ func ValidateExampleDir(dir string) error {
 		return fmt.Errorf("parse %s: %w", config.ConfigFileName, err)
 	}
 	svcFiles := map[string][]byte{}
-	listed, err := plat5cfg.ServiceFiles(top, config.ConfigFileName)
+	listed, err := plat5proj.ServiceFiles(top, config.ConfigFileName)
 	if err != nil {
 		return err
 	}
 	for _, rel := range listed {
-		raw, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
+		svcPath, err := fsutil.EnsureWithin(dir, filepath.FromSlash(rel))
+		if err != nil {
+			return fmt.Errorf("service file %s: %w", rel, err)
+		}
+		raw, err := os.ReadFile(svcPath)
 		if err != nil {
 			return fmt.Errorf("read %s: %w", rel, err)
 		}
@@ -431,7 +443,11 @@ func ValidateExampleDir(dir string) error {
 			if p == "" {
 				continue
 			}
-			if _, err := plat5cfg.LoadIDPConfigFile(filepath.Join(dir, filepath.FromSlash(p))); err != nil {
+			idpPath, err := fsutil.EnsureWithin(dir, filepath.FromSlash(p))
+			if err != nil {
+				return fmt.Errorf("idp_config %s: %w", p, err)
+			}
+			if _, err := plat5auth.LoadIDPConfigFile(idpPath); err != nil {
 				return err
 			}
 		}
@@ -449,7 +465,7 @@ func validateLocalIDPFiles(f *config.File, files map[string]FileOp) error {
 		if !ok {
 			continue
 		}
-		_, errs, err := plat5cfg.ParseIDPConfig(op.Data)
+		_, errs, err := plat5auth.ParseIDPConfig(op.Data)
 		if err != nil {
 			return fmt.Errorf("%s: %w", rel, err)
 		}

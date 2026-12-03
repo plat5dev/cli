@@ -80,6 +80,14 @@ Dev person  dev@example.com
 		t.Errorf("open: %q", out)
 	}
 
+	// Bare stack with no app.web prints a ready-to-run curl quickstart when a dev key exists (D-4).
+	bareOpen := captureStdout(t, func() {
+		printOpen(summaryStack(t), state.State{Dev: st.Dev})
+	})
+	if !strings.Contains(bareOpen, "curl -sS -H \"Authorization: Bearer plat5-uk-1-abc\" http://localhost:5400/user") {
+		t.Errorf("bare open curl quickstart: %q", bareOpen)
+	}
+
 	// Custom frontend with app.web and no app.compose still shows Web app.
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	f, err := config.Parse([]byte("project_id: custom\nversions: {plat5: v0.9.0, auth: v0.2.2}\nmodules: {operator: false}\napp: {web: \"http://localhost:3001\"}\n"))

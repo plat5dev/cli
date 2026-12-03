@@ -2,7 +2,7 @@
 # the shared local Postgres. Always included since core's audit-migrate depends on it.
 services:
   db-init:
-    image: postgres:17
+    image: postgres:17.5-alpine
     entrypoint: ["/bin/sh", "/db-init.sh"]
     environment:
       PGPASSWORD: plat5

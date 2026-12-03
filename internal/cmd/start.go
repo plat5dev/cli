@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"sort"
@@ -23,17 +24,19 @@ const (
 	excludeInfra = "infra"
 )
 
-var (
-	startExclude []string
-	startWait    time.Duration
-	startVerbose bool
-	startNoBuild bool
-)
+type startOptions struct {
+	exclude []string
+	wait    time.Duration
+	verbose bool
+	noBuild bool
+}
 
-var startCmd = &cobra.Command{
-	Use:   "start",
-	Short: "Run Plat5, its modules, and your app in Docker",
-	Long: `Run the project's local stack in Docker, then print its links, logins, and keys.
+func newStartCmd() *cobra.Command {
+	opts := &startOptions{}
+	cmd := &cobra.Command{
+		Use:   "start",
+		Short: "Run Plat5, its modules, and your app in Docker",
+		Long: `Run the project's local stack in Docker, then print its links, logins, and keys.
 
 Plat5 always runs. Beside it, the modules plat5.local.yml turns on:
   auth           Plat5 Auth, the customer IdP, in dev mode (default on)
@@ -61,18 +64,25 @@ there on the url's port (beyond loopback on Linux).
   plat5 start -x observability    skip a module for this run
   plat5 start -x operator         no operator gateway, IdP, audit log, or console
   plat5 start -x app              run your app yourself`,
-	Args: cobra.NoArgs,
-	RunE: runStart,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runStart(cmd.Context(), opts)
+		},
+	}
+	cmd.Flags().StringSliceVarP(&opts.exclude, "exclude", "x", nil, "Skip CLI modules (auth, observability, operator) or project compose layers (infra, app) for this run")
+	cmd.Flags().DurationVar(&opts.wait, "wait", 10*time.Minute, "How long to wait for the stack to be healthy")
+	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", false, "Show docker compose's pull, build, and container output (otherwise it goes to a log file)")
+	cmd.Flags().BoolVar(&opts.noBuild, "no-build", false, "Skip rebuilding local source: images (reuse already-built images)")
+	return cmd
 }
 
-func init() {
-	startCmd.Flags().StringSliceVarP(&startExclude, "exclude", "x", nil, "Skip CLI modules (auth, observability, operator) or project compose layers (infra, app) for this run")
-	startCmd.Flags().DurationVar(&startWait, "wait", 10*time.Minute, "How long to wait for the stack to be healthy")
-	startCmd.Flags().BoolVarP(&startVerbose, "verbose", "v", false, "Show docker compose's pull, build, and container output (otherwise it goes to a log file)")
-	startCmd.Flags().BoolVar(&startNoBuild, "no-build", false, "Skip rebuilding local source: images (reuse already-built images)")
-}
-
-func runStart(cmd *cobra.Command, args []string) error {
+func runStart(ctx context.Context, opts *startOptions) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if opts.wait <= 0 {
+		return fmt.Errorf("--wait must be positive (got %s)", opts.wait)
+	}
 	cfg, err := loadConfig()
 	if err != nil {
 		return err
@@ -94,7 +104,7 @@ func runStart(cmd *cobra.Command, args []string) error {
 	skipApp := false
 	skipInfra := false
 	var exclude []string
-	for _, x := range startExclude {
+	for _, x := range opts.exclude {
 		switch x {
 		case excludeApp:
 			skipApp = true
@@ -108,13 +118,15 @@ func runStart(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	stk.NoBuild = startNoBuild
+	stk.NoBuild = opts.noBuild
 	if err := stk.CheckOperator(); err != nil {
 		return err
 	}
+
 	infra := stk.InfraRunner()
 	var infraJoined []string
 	if infra != nil {
+		infra.Context = ctx
 		if err := config.CheckFile("infra.compose", cfg.InfraCompose); err != nil {
 			return err
 		}
@@ -127,6 +139,7 @@ func runStart(cmd *cobra.Command, args []string) error {
 	app := stk.AppRunner()
 	var joined []string
 	if app != nil {
+		app.Context = ctx
 		if err := config.CheckFile("app.compose", cfg.AppCompose); err != nil {
 			return err
 		}
@@ -140,27 +153,8 @@ func runStart(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// The first start from a folder owns the project id from here on.
-	if err := claimOwner(&prev, cfg.Dir); err != nil {
-		return err
-	}
-	if infra == nil && prev.InfraCompose != "" {
-		fmt.Println("Stopping your infra containers (-x infra)…")
-		old := stk.InfraRunnerFor(prev.InfraCompose)
-		if err := old.Down(); err != nil {
-			fmt.Println("warning:", err)
-		}
-	}
-	// -x app: you run the app yourself, so the last start's app containers go,
-	// and free its ports.
-	if app == nil && prev.AppCompose != "" {
-		fmt.Println("Stopping your app's containers (-x app)…")
-		old := stk.AppRunnerFor(prev.AppCompose)
-		if err := old.Down(); err != nil {
-			fmt.Println("warning:", err)
-		}
-	}
-
+	// Validate host ports and prepare stack files BEFORE claiming ownership or
+	// tearing down any running infra/app containers.
 	owned := compose.PublishedPorts(cfg.ComposeProject)
 	if err := ports.Check(stk.Ports(), func(p int) bool { return owned[p] }); err != nil {
 		return fmt.Errorf("%w%s", err, portHolders(stk.Ports(), cfg.ComposeProject))
@@ -170,11 +164,34 @@ func runStart(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// The first start from a folder owns the project id from here on.
+	if err := claimOwner(&prev, cfg.Dir); err != nil {
+		return err
+	}
+	if infra == nil && prev.InfraCompose != "" {
+		fmt.Println("Stopping your infra containers (-x infra)…")
+		old := stk.InfraRunnerFor(prev.InfraCompose)
+		old.Context = ctx
+		if err := old.Down(); err != nil {
+			fmt.Println("warning:", err)
+		}
+	}
+	// -x app: you run the app yourself, so the last start's app containers go,
+	// and free its ports.
+	if app == nil && prev.AppCompose != "" {
+		fmt.Println("Stopping your app's containers (-x app)…")
+		old := stk.AppRunnerFor(prev.AppCompose)
+		old.Context = ctx
+		if err := old.Down(); err != nil {
+			fmt.Println("warning:", err)
+		}
+	}
+
 	what := "Plat5"
 	if len(stk.Modules) > 0 {
 		what += " + " + strings.Join(stk.Modules, ", ")
 	}
-	out, err := newStartLog(stk.Dir, startVerbose)
+	out, err := newStartLog(stk.Dir, opts.verbose)
 	if err != nil {
 		return err
 	}
@@ -185,28 +202,38 @@ func runStart(cmd *cobra.Command, args []string) error {
 		fmt.Printf("  operator: restarting gateway (%s changed)\n", relPath(cfg.Dir, cfg.OperatorConfig))
 	}
 	runner := stk.Runner()
+	runner.Context = ctx
 	runner.Output = out.w
 	if err := pullMissing(runner, out); err != nil {
 		return err
 	}
-	shouldBuild := stk.Builds() && !startNoBuild
+	shouldBuild := stk.Builds() && !opts.noBuild
 	if shouldBuild {
 		fmt.Println("  Building from source: checkouts (the first build takes a while)…")
 	}
 	// Identity and the gateway are ready only once they have a config, so the
 	// stack starts, project-owned infra joins the Plat5 network, the config is
 	// applied, and then start waits for health.
-	if err := runner.Up(compose.UpOptions{Build: shouldBuild, NoBuild: startNoBuild, RemoveOrphans: true}); err != nil {
+	if err := runner.Up(compose.UpOptions{Build: shouldBuild, NoBuild: opts.noBuild, RemoveOrphans: true}); err != nil {
 		return out.failed(err, "plat5 logs")
 	}
-	st := state.State{ProjectID: cfg.ProjectID, Owner: prev.Owner, Modules: stk.Modules, StartedAt: time.Now().UTC()}
+	// Preserve prev.Dev across restarts and checkpoint state after core startup.
+	st := state.State{
+		ProjectID: cfg.ProjectID,
+		Owner:     prev.Owner,
+		Modules:   stk.Modules,
+		Dev:       prev.Dev,
+		StartedAt: time.Now().UTC(),
+	}
+	_ = state.Save(st)
+
 	if infra != nil {
 		fmt.Printf("Starting project infra (%s)…\n", relPath(cfg.Dir, cfg.InfraCompose))
 		infra.Output = out.w
 		if err := pullMissing(*infra, out); err != nil {
 			return err
 		}
-		if err := infra.Up(compose.UpOptions{Build: true, Wait: startWait}); err != nil {
+		if err := infra.Up(compose.UpOptions{Build: true, Wait: opts.wait}); err != nil {
 			_ = state.Save(st)
 			return out.failed(fmt.Errorf("your infra: %w", err), "plat5 logs --infra")
 		}
@@ -215,9 +242,11 @@ func runStart(cmd *cobra.Command, args []string) error {
 		}
 		st.InfraCompose = cfg.InfraCompose
 		st.InfraJoined = infraJoined
+		_ = state.Save(st)
 	}
+
 	cp := controlplane.New(cfg.ControlPlaneURL, cfg.AdminToken)
-	if err := cp.WaitReady(time.Minute); err != nil {
+	if err := cp.WaitReadyContext(ctx, time.Minute); err != nil {
 		return err
 	}
 	fmt.Printf("Applying %s…\n", relPath(cfg.Dir, cfg.ConfigPath))
@@ -227,12 +256,12 @@ func runStart(cmd *cobra.Command, args []string) error {
 	for _, svc := range stk.OnHost {
 		fmt.Printf("  %s: your machine (-x app)\n", svc)
 	}
-	if err := applyForStart(cp, conf, os.Stdout); err != nil {
+	if err := applyForStart(ctx, cp, conf, os.Stdout); err != nil {
 		return err
 	}
 
 	fmt.Println("  Waiting for every container to be healthy…")
-	if err := runner.Up(compose.UpOptions{NoBuild: startNoBuild, Wait: startWait}); err != nil {
+	if err := runner.Up(compose.UpOptions{NoBuild: opts.noBuild, Wait: opts.wait}); err != nil {
 		return out.failed(err, "plat5 logs")
 	}
 
@@ -247,13 +276,14 @@ func runStart(cmd *cobra.Command, args []string) error {
 			if err := pullMissing(*app, out); err != nil {
 				return err
 			}
-			if err := app.Up(compose.UpOptions{Build: true, Wait: startWait, Services: run}); err != nil {
+			if err := app.Up(compose.UpOptions{Build: true, Wait: opts.wait, Services: run}); err != nil {
 				_ = state.Save(st)
 				return out.failed(fmt.Errorf("your app: %w", err), "plat5 logs --app")
 			}
 		}
 		st.AppCompose = cfg.AppCompose
 		st.AppJoined = joined
+		_ = state.Save(st)
 	}
 
 	if stk.Has(config.ModuleAuth) {
@@ -274,7 +304,9 @@ func runStart(cmd *cobra.Command, args []string) error {
 			}
 			fmt.Printf("warning: could not seed dev data: %v%s\n", err, hint)
 		}
-		st.Dev = dev
+		if dev != nil {
+			st.Dev = dev
+		}
 	}
 
 	if err := state.Save(st); err != nil {

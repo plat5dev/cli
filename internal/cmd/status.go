@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -13,14 +14,21 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var statusCmd = &cobra.Command{
-	Use:   "status",
-	Short: "Links, logins, keys, and container health",
-	Args:  cobra.NoArgs,
-	RunE:  runStatus,
+func newStatusCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "status",
+		Short: "Links, logins, keys, and container health",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runStatus(cmd.Context())
+		},
+	}
 }
 
-func runStatus(cmd *cobra.Command, args []string) error {
+func runStatus(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	cfg, err := loadConfig()
 	if err != nil {
 		return err
@@ -29,24 +37,23 @@ func runStatus(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := compose.DockerAvailable(); err != nil {
+		return err
+	}
 	if !compose.Running(cfg.ComposeProject) {
 		fmt.Printf("%s is not running. Start it: plat5 start\n", cfg.ProjectID)
 		return nil
 	}
-	// What the last start ran, not what plat5.local.yml says now.
-	var exclude []string
-	for _, m := range config.Modules {
-		if cfg.Modules[m] && !contains(st.Modules, m) {
-			exclude = append(exclude, m)
-		}
-	}
-	stk, err := stack.New(cfg, exclude)
+	// What the last start ran, falling back to plat5.local.yml when state.json
+	// has no recorded modules yet.
+	stk, err := stackFromState(cfg, st)
 	if err != nil {
 		return err
 	}
 	printSummary(stk, st)
 
-	r := stk.Runner()
+	r := stk.ReadOnlyRunner()
+	r.Context = ctx
 	r.Quiet = true
 	if out, err := r.Ps(); err == nil {
 		fmt.Println("Containers")
@@ -56,6 +63,7 @@ func runStatus(cmd *cobra.Command, args []string) error {
 	}
 	if st.InfraCompose != "" {
 		ir := stk.InfraRunnerFor(st.InfraCompose)
+		ir.Context = ctx
 		ir.Quiet = true
 		if out, err := ir.Ps(); err == nil && strings.TrimSpace(out) != "" {
 			fmt.Println("\nInfra containers")
@@ -66,6 +74,7 @@ func runStatus(cmd *cobra.Command, args []string) error {
 	}
 	if st.AppCompose != "" {
 		ar := stk.AppRunnerFor(st.AppCompose)
+		ar.Context = ctx
 		ar.Quiet = true
 		if out, err := ar.Ps(); err == nil && strings.TrimSpace(out) != "" {
 			fmt.Println("\nApp containers")
@@ -148,16 +157,21 @@ func operatorConsole(stk *stack.Stack, st state.State) string {
 	return stk.Config.OperatorWeb
 }
 
-// printOpen ends plat5 start: where to go next, when there's a web app to open.
+// printOpen ends plat5 start: where to go next. When a web app is running, it
+// prints the browser URL; when no web app is configured (e.g. `plat5 init -y`),
+// it prints a ready-to-run curl quickstart with the seeded dev key (D-4).
 func printOpen(stk *stack.Stack, st state.State) {
 	web := appWeb(stk, st)
-	if web == "" {
+	if web != "" {
+		if login := loginHint(stk, config.DevEmail); login != "" {
+			fmt.Printf("Open %s and sign in as %s.\n", web, login)
+		} else {
+			fmt.Printf("Open %s.\n", web)
+		}
 		return
 	}
-	if login := loginHint(stk, config.DevEmail); login != "" {
-		fmt.Printf("Open %s and sign in as %s.\n", web, login)
-	} else {
-		fmt.Printf("Open %s.\n", web)
+	if st.Dev != nil && st.Dev.Key != "" {
+		fmt.Printf("Try your local gateway:\n  curl -sS -H \"Authorization: Bearer %s\" %s/user\n", st.Dev.Key, stk.Config.GatewayURL())
 	}
 }
 

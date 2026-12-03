@@ -14,6 +14,18 @@ import (
 	"github.com/spf13/cobra"
 )
 
+var validRegistryTypes = []string{
+	plugin.TypeIdP,
+	plugin.TypeAuthorizer,
+	plugin.TypeObservability,
+	plugin.TypeCI,
+	plugin.TypeDeploy,
+	plugin.TypeService,
+	plugin.TypeCustomerConsole,
+	plugin.TypeOperatorConsole,
+	plugin.TypeExample,
+}
+
 func newRegistryCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "registry",
@@ -138,11 +150,15 @@ func newRegistryUpdateCmd() *cobra.Command {
 		Short: "Refresh cached registry index(es)",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			absSources, err := validateSourcesDir(sourcesDir)
+			if err != nil {
+				return err
+			}
 			name := ""
 			if len(args) == 1 {
 				name = args[0]
 			}
-			res := &registry.Resolver{SourcesDir: absIfSet(sourcesDir)}
+			res := &registry.Resolver{SourcesDir: absSources}
 			if err := res.Update(name); err != nil {
 				return err
 			}
@@ -169,12 +185,19 @@ func newRegistrySearchCmd() *cobra.Command {
 		Short: "Search available plugins across configured registries",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if filterType != "" && !contains(validRegistryTypes, filterType) {
+				return fmt.Errorf("--type %q: unknown type (want one of: %s)", filterType, strings.Join(validRegistryTypes, ", "))
+			}
+			absSources, err := validateSourcesDir(sourcesDir)
+			if err != nil {
+				return err
+			}
 			query := ""
 			if len(args) == 1 {
 				query = args[0]
 			}
 			res := &registry.Resolver{
-				SourcesDir:       absIfSet(sourcesDir),
+				SourcesDir:       absSources,
 				RegistryOverride: regSrc,
 			}
 			results, err := res.Search(query, filterType)
@@ -255,7 +278,7 @@ func validateRegistrySampleAssemblies(dir string) (int, []string) {
 
 	spec := blueprint.Spec{
 		ProjectID: "validate-check",
-		Versions:  map[string]string{"plat5": "v0.22.0", "auth": "v0.6.0", "operator": "v0.12.0"},
+		Versions:  map[string]string{"plat5": "v0.23.0", "auth": "v0.7.0", "operator": "v0.13.0"},
 	}
 	var problems []string
 	count := 0
@@ -285,10 +308,15 @@ func validateRegistrySampleAssemblies(dir string) (int, []string) {
 }
 
 func fillDummyPrompts(p *plugin.Plugin) {
+	if p.Prompts == nil {
+		p.Prompts = map[string]string{}
+	}
 	for _, pr := range p.Manifest.Prompts {
 		switch {
-		case pr.Default != "" && !strings.Contains(pr.Default, "[["):
-			p.Prompts[pr.Key] = pr.Default
+		case pr.Default != "":
+			if rendered, err := blueprint.RenderPromptDefault(p.Manifest.Name, pr.Key, pr.Default, p.Prompts); err == nil && !strings.Contains(rendered, "[[") {
+				p.Prompts[pr.Key] = rendered
+			}
 		case pr.Type == "secret":
 			p.Prompts[pr.Key] = "dummy_secret_value"
 		case pr.Validate == "http_url" || pr.Validate == "url":
@@ -301,16 +329,4 @@ func fillDummyPrompts(p *plugin.Plugin) {
 			p.Prompts[pr.Key] = "sample"
 		}
 	}
-}
-
-func absIfSet(p string) string {
-	p = strings.TrimSpace(p)
-	if p == "" {
-		return ""
-	}
-	abs, err := filepath.Abs(prompt.ExpandPath(p))
-	if err != nil {
-		return p
-	}
-	return abs
 }

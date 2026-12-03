@@ -1,6 +1,6 @@
 // Package state is what the CLI remembers about one project's local stack, under
 // $XDG_STATE_HOME/plat5/projects/<project_id>: what the last start ran, and the dev
-// data it seeded. Local only, and written 0600: it holds the dev keys.
+// data it seeded. Local only, and written atomically at 0600: it holds the dev keys.
 package state
 
 import (
@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/plat5dev/cli/internal/fsutil"
 	"github.com/plat5dev/cli/internal/xdg"
 )
 
@@ -57,7 +58,8 @@ func Dir(projectID string) (string, error) {
 	return xdg.ProjectDir(projectID)
 }
 
-func path(projectID string) (string, error) {
+// Path returns the path to state.json for projectID.
+func Path(projectID string) (string, error) {
 	dir, err := Dir(projectID)
 	if err != nil {
 		return "", err
@@ -65,9 +67,10 @@ func path(projectID string) (string, error) {
 	return filepath.Join(dir, "state.json"), nil
 }
 
-// Load reads the project's state. None yet is an empty State.
+// Load reads the project's state. Missing state returns an empty State.
+// Corrupt JSON fails loudly with the file path and recovery hint (C4-6).
 func Load(projectID string) (State, error) {
-	p, err := path(projectID)
+	p, err := Path(projectID)
 	if err != nil {
 		return State{}, err
 	}
@@ -80,28 +83,25 @@ func Load(projectID string) (State, error) {
 	}
 	var s State
 	if err := json.Unmarshal(data, &s); err != nil {
-		// Written by an older CLI, or damaged: start over rather than fail.
-		return State{ProjectID: projectID}, nil
+		return State{}, fmt.Errorf("corrupt state file %s: %w\n  Remove it or run `plat5 reset` to rebuild local state", p, err)
 	}
 	s.ProjectID = projectID
 	return s, nil
 }
 
-// Save writes the project's state.
+// Save writes the project's state atomically (0600, fsync, rename) inside a 0700 dir.
 func Save(s State) error {
 	if s.ProjectID == "" {
 		return fmt.Errorf("state: empty project_id")
 	}
-	p, err := path(s.ProjectID)
+	p, err := Path(s.ProjectID)
 	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(p, data, 0o600)
+	data = append(data, '\n')
+	return fsutil.WriteFileAtomic(p, data, 0o600)
 }

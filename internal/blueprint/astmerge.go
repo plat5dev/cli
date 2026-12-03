@@ -73,13 +73,32 @@ func mergeMappingNode(dst *yaml.Node, patch map[string]any) error {
 				}
 				continue
 			}
+			// RFC 7396: recursively prune nested null entries even when creating a new parent mapping.
+			newMap := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+			if err := mergeMappingNode(newMap, subMap); err != nil {
+				return err
+			}
+			if len(newMap.Content) == 0 && len(subMap) > 0 {
+				// All nested keys were null deletions: omit empty newly-created map (or remove replaced non-map).
+				if idx >= 0 {
+					dst.Content = append(dst.Content[:idx], dst.Content[idx+2:]...)
+				}
+				continue
+			}
+			if idx >= 0 {
+				newMap.LineComment = dst.Content[idx+1].LineComment
+				dst.Content[idx+1] = newMap
+			} else {
+				keyNode := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: k}
+				dst.Content = append(dst.Content, keyNode, newMap)
+			}
+			continue
 		}
 		valNode, err := toYAMLNode(val)
 		if err != nil {
 			return err
 		}
 		if idx >= 0 {
-			// Preserve key comments and line comment on the replaced value where possible.
 			valNode.LineComment = dst.Content[idx+1].LineComment
 			dst.Content[idx+1] = valNode
 		} else {

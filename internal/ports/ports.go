@@ -3,11 +3,13 @@
 package ports
 
 import (
+	"errors"
 	"fmt"
 	"net"
+	"os"
 	"sort"
 	"strings"
-	"time"
+	"syscall"
 )
 
 // Name is a published port, as plat5.local.yml ports: names it.
@@ -113,22 +115,27 @@ func sortedNames(m map[Name]int) []Name {
 	return names
 }
 
-// Free reports whether a host port is available for Docker publish.
-// Checks IPv4/IPv6 all-interfaces binds and whether anything accepts on loopback
-// (Docker Desktop on macOS can leave 127.0.0.1 bindable while 0.0.0.0 is taken).
+// Free reports whether a host port is available for Docker publish on the
+// configured bind host (default loopback 127.0.0.1 / [::1]). Uses passive bind
+// probes only so it never opens TCP connections to bystander services.
 func Free(port int) bool {
 	if port <= 0 || port > 65535 {
+		return false
+	}
+	bindHost := strings.TrimSpace(os.Getenv("PLAT5_BIND_HOST"))
+	if bindHost != "" && bindHost != "127.0.0.1" && bindHost != "localhost" && bindHost != "::1" {
+		return listenErr("tcp", net.JoinHostPort(bindHost, fmt.Sprintf("%d", port))) == nil
+	}
+	if listenErr("tcp4", fmt.Sprintf("127.0.0.1:%d", port)) != nil {
 		return false
 	}
 	if listenErr("tcp4", fmt.Sprintf("0.0.0.0:%d", port)) != nil {
 		return false
 	}
-	if err := listenErr("tcp6", fmt.Sprintf("[::]:%d", port)); err != nil && !ignoreIPv6(err) {
+	if err := listenErr("tcp6", fmt.Sprintf("[::1]:%d", port)); err != nil && !ignoreIPv6(err) {
 		return false
 	}
-	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 150*time.Millisecond)
-	if err == nil {
-		_ = conn.Close()
+	if err := listenErr("tcp6", fmt.Sprintf("[::]:%d", port)); err != nil && !ignoreIPv6(err) {
 		return false
 	}
 	return true
@@ -144,6 +151,9 @@ func listenErr(network, addr string) error {
 }
 
 func ignoreIPv6(err error) bool {
+	if errors.Is(err, syscall.EAFNOSUPPORT) || errors.Is(err, syscall.EPROTONOSUPPORT) || errors.Is(err, syscall.EADDRNOTAVAIL) {
+		return true
+	}
 	s := err.Error()
 	return strings.Contains(s, "protocol not supported") ||
 		strings.Contains(s, "address family not supported") ||

@@ -1,28 +1,19 @@
 # Plat5 CLI docs
 
-`docs/` is law for the CLI's composable project scaffolding, registries, and local stack contract. Concepts hold the rules, reference holds the exact file shapes and resolution behavior. When two docs disagree, the concept doc wins.
-
-For command usage and local stack quickstart, see [`../README.md`](../README.md).
-
-## Start here, by what you're doing
-
-| You're | Read |
-|--------|------|
-| Understanding how `plat5 init` and `plat5 add` compose layers and services | [composition](concepts/composition.md) |
-| Authoring a plugin (service/DDD slice, IdP, AuthZEN PDP, console, observability, CI) | [plugin manifest](reference/plugin.md) |
-| Publishing or adding a first-party or 3rd-party registry | [registry](reference/registry.md) |
-| Configuring local auth, operator SSO, observability, or `.env.local` | [local config](reference/local-config.md) |
+`docs/` is law for the CLI's composable project scaffolding, registries, and local stack contract. Concepts hold the rules, reference holds exact shapes. Command reference: [`../README.md`](../README.md).
 
 ## Concepts
 
 | Doc | What it decides |
 |-----|-----------------|
-| [composition](concepts/composition.md) | `type` vs. `slot` vs. Plat5 `kinds`, multi-service DDD slices, managed core vs. project-owned components, assembly pipeline, secret hygiene |
+| [composition](concepts/composition.md) | `type` vs. `slot` vs. Plat5 `kinds`, DDD service slices, managed core vs. project infra/apps, Day-2 switch-backs, secret hygiene |
 
 ## Reference
 
 | Doc | Contents |
 |-----|----------|
-| [plugin](reference/plugin.md) | `plat5.plugin.yml`: plugin types, compatibility rules, prompts, verify probes, `[[ ]]` rendering, fragments |
+| [local-config](reference/local-config.md) | `plat5.local.yml` schema, `.env.local` (`0600`), `auth.clients` (`AUTH_CLIENTS_FILE`), `PLAT5_BIND_HOST`, per-plane signing keys, `AppEnv` |
+| [plugin](reference/plugin.md) | `plat5.plugin.yml`: plugin types, prompts (`--set`/`--set-env`/`--set-file`), `verify` probes, `[[ ]]` rendering, fragments |
 | [registry](reference/registry.md) | `registry.yml`: version matching, reference syntax, caching, private repos, `plat5 registry` commands |
-| [local-config](reference/local-config.md) | `plat5.local.yml` extensions (`idp.client_id`, `operator.idp`, `observability`, `otel.headers`), `.env.local`, auto-networking |
+
+Related Plat5 docs: [quickstart](https://github.com/plat5dev/plat5/blob/master/docs/quickstart.md) · [`plat5.yml` reference](https://github.com/plat5dev/plat5/blob/master/docs/reference/config/plat5-yml.md) · [standards](https://github.com/plat5dev/plat5/blob/master/docs/reference/standards.md).

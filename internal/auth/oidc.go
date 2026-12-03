@@ -9,15 +9,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
-	"runtime"
 	"strings"
 	"time"
+
+	"github.com/plat5dev/cli/internal/config"
 )
+
+const maxOIDCBodyBytes = 1 << 20 // 1 MiB
 
 // DiscoveryDoc is the subset of OIDC Discovery (RFC 8414 / OpenID Connect Discovery 1.0)
 // endpoints used by `plat5 login`.
@@ -29,23 +30,77 @@ type DiscoveryDoc struct {
 	JWKSURI                     string `json:"jwks_uri"`
 }
 
-// Discover fetches {issuer}/.well-known/openid-configuration and verifies
-// RFC 8414 §3.3 issuer equality.
-func Discover(ctx context.Context, client *http.Client, issuer string) (*DiscoveryDoc, error) {
+func noRedirects(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
+func safeHTTPClient(client *http.Client, timeout time.Duration) *http.Client {
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		return &http.Client{Timeout: timeout, CheckRedirect: noRedirects}
 	}
+	cp := *client
+	if cp.CheckRedirect == nil {
+		cp.CheckRedirect = noRedirects
+	}
+	return &cp
+}
+
+// validateOIDCEndpoint enforces HTTPS for remote OIDC endpoints, permitting
+// plain HTTP only for loopback addresses (localhost / 127.0.0.0/8 / ::1).
+func validateOIDCEndpoint(name, raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return fmt.Errorf("%s is empty", name)
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("invalid %s URL %q", name, raw)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return nil
+	case "http":
+		if config.IsLoopbackURL(raw) {
+			return nil
+		}
+		return fmt.Errorf("%s %q must use https (http is allowed only for loopback)", name, raw)
+	default:
+		return fmt.Errorf("%s %q has unsupported scheme %q", name, raw, u.Scheme)
+	}
+}
+
+func readBoundedBody(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("response body exceeded %d bytes", limit)
+	}
+	return data, nil
+}
+
+// Discover fetches {issuer}/.well-known/openid-configuration and verifies
+// RFC 8414 §3.3 issuer equality and endpoint schemes.
+func Discover(ctx context.Context, client *http.Client, issuer string) (*DiscoveryDoc, error) {
+	if err := validateOIDCEndpoint("issuer", issuer); err != nil {
+		return nil, err
+	}
+	httpClient := safeHTTPClient(client, 15*time.Second)
 	u := strings.TrimRight(issuer, "/") + "/.well-known/openid-configuration"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := client.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("oidc discovery %s: %w", u, err)
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := readBoundedBody(resp.Body, maxOIDCBodyBytes)
+	if err != nil {
+		return nil, fmt.Errorf("read oidc discovery %s: %w", u, err)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("oidc discovery %s: HTTP %d", u, resp.StatusCode)
 	}
@@ -55,6 +110,17 @@ func Discover(ctx context.Context, client *http.Client, issuer string) (*Discove
 	}
 	if doc.Issuer != issuer {
 		return nil, fmt.Errorf("oidc discovery issuer mismatch: expected %q, got %q", issuer, doc.Issuer)
+	}
+	for name, ep := range map[string]string{
+		"authorization_endpoint":        doc.AuthorizationEndpoint,
+		"token_endpoint":                doc.TokenEndpoint,
+		"device_authorization_endpoint": doc.DeviceAuthorizationEndpoint,
+	} {
+		if ep != "" {
+			if err := validateOIDCEndpoint(name, ep); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return &doc, nil
 }
@@ -77,15 +143,6 @@ type LoginParams struct {
 	OpenBrowser func(string) error
 }
 
-type tokenResponse struct {
-	AccessToken      string `json:"access_token"`
-	IDToken          string `json:"id_token"`
-	RefreshToken     string `json:"refresh_token"`
-	ExpiresIn        int64  `json:"expires_in"`
-	Error            string `json:"error"`
-	ErrorDescription string `json:"error_description"`
-}
-
 func randomURLSafe(nBytes int) (string, error) {
 	buf := make([]byte, nBytes)
 	if _, err := rand.Read(buf); err != nil {
@@ -100,16 +157,16 @@ func pkceS256(verifier string) string {
 }
 
 func resolveEndpoints(ctx context.Context, p *LoginParams) (authz, token, device string, err error) {
-	authz = p.AuthorizationEndpoint
-	token = p.TokenEndpoint
-	device = p.DeviceAuthorizationEndpoint
+	authz = strings.TrimSpace(p.AuthorizationEndpoint)
+	token = strings.TrimSpace(p.TokenEndpoint)
+	device = strings.TrimSpace(p.DeviceAuthorizationEndpoint)
 	if authz != "" && token != "" && device != "" {
-		return authz, token, device, nil
+		return authz, token, device, validateResolvedEndpoints(authz, token, device)
 	}
 	doc, derr := Discover(ctx, p.HTTPClient, p.Issuer)
 	if derr != nil {
 		if token != "" && (authz != "" || device != "") {
-			return authz, token, device, nil
+			return authz, token, device, validateResolvedEndpoints(authz, token, device)
 		}
 		return "", "", "", derr
 	}
@@ -122,7 +179,22 @@ func resolveEndpoints(ctx context.Context, p *LoginParams) (authz, token, device
 	if device == "" {
 		device = doc.DeviceAuthorizationEndpoint
 	}
-	return authz, token, device, nil
+	return authz, token, device, validateResolvedEndpoints(authz, token, device)
+}
+
+func validateResolvedEndpoints(authz, token, device string) error {
+	for name, ep := range map[string]string{
+		"authorization_endpoint":        authz,
+		"token_endpoint":                token,
+		"device_authorization_endpoint": device,
+	} {
+		if ep != "" {
+			if err := validateOIDCEndpoint(name, ep); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func scopesOrDefault(scopes []string) []string {
@@ -130,150 +202,6 @@ func scopesOrDefault(scopes []string) []string {
 		return []string{"openid"}
 	}
 	return scopes
-}
-
-// LoginPKCE runs RFC 8252 Authorization Code + PKCE (RFC 7636 S256) with an
-// ephemeral loopback callback listener.
-func LoginPKCE(ctx context.Context, p LoginParams) (*StoredCredential, error) {
-	client := p.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
-	}
-	authzEndpoint, tokenEndpoint, _, err := resolveEndpoints(ctx, &p)
-	if err != nil {
-		return nil, err
-	}
-	if authzEndpoint == "" || tokenEndpoint == "" {
-		return nil, fmt.Errorf("issuer %q does not advertise authorization_endpoint and token_endpoint", p.Issuer)
-	}
-
-	verifier, err := randomURLSafe(32)
-	if err != nil {
-		return nil, err
-	}
-	state, err := randomURLSafe(16)
-	if err != nil {
-		return nil, err
-	}
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return nil, fmt.Errorf("listen loopback callback: %w", err)
-	}
-	defer ln.Close()
-	redirectURI := fmt.Sprintf("http://%s/callback", ln.Addr().String())
-
-	type callbackResult struct {
-		code string
-		err  error
-	}
-	resultCh := make(chan callbackResult, 1)
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		if q.Get("state") != state {
-			http.Error(w, "state mismatch", http.StatusBadRequest)
-			select {
-			case resultCh <- callbackResult{err: errors.New("oauth callback state mismatch")}:
-			default:
-			}
-			return
-		}
-		if e := q.Get("error"); e != "" {
-			desc := q.Get("error_description")
-			http.Error(w, "authentication failed: "+e, http.StatusBadRequest)
-			select {
-			case resultCh <- callbackResult{err: fmt.Errorf("oauth error %s: %s", e, desc)}:
-			default:
-			}
-			return
-		}
-		code := q.Get("code")
-		if code == "" {
-			http.Error(w, "missing authorization code", http.StatusBadRequest)
-			select {
-			case resultCh <- callbackResult{err: errors.New("missing authorization code")}:
-			default:
-			}
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = io.WriteString(w, "<!doctype html><html><body><h2>Signed in to Plat5.</h2><p>You can close this tab and return to your terminal.</p></body></html>")
-		select {
-		case resultCh <- callbackResult{code: code}:
-		default:
-		}
-	})
-
-	srv := &http.Server{Handler: mux}
-	go func() { _ = srv.Serve(ln) }()
-	defer func() {
-		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(shutCtx)
-	}()
-
-	scopes := scopesOrDefault(p.Scopes)
-	q := url.Values{
-		"response_type":         {"code"},
-		"client_id":             {p.ClientID},
-		"redirect_uri":          {redirectURI},
-		"scope":                 {strings.Join(scopes, " ")},
-		"state":                 {state},
-		"code_challenge":        {pkceS256(verifier)},
-		"code_challenge_method": {"S256"},
-	}
-	if p.Audience != "" {
-		q.Set("audience", p.Audience)
-	}
-	sep := "?"
-	if strings.Contains(authzEndpoint, "?") {
-		sep = "&"
-	}
-	authURL := authzEndpoint + sep + q.Encode()
-
-	out := p.Out
-	if out == nil {
-		out = os.Stdout
-	}
-	if !p.NoBrowser {
-		opener := p.OpenBrowser
-		if opener == nil {
-			opener = openBrowser
-		}
-		if err := opener(authURL); err != nil {
-			fmt.Fprintf(out, "Open this URL in your browser to sign in:\n  %s\n", authURL)
-		} else {
-			fmt.Fprintf(out, "Opening browser to sign in...\nIf it didn't open, visit:\n  %s\n", authURL)
-		}
-	} else {
-		fmt.Fprintf(out, "Open this URL in your browser to sign in:\n  %s\n", authURL)
-	}
-
-	var code string
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case res := <-resultCh:
-		if res.err != nil {
-			return nil, res.err
-		}
-		code = res.code
-	}
-
-	form := url.Values{
-		"grant_type":    {"authorization_code"},
-		"client_id":     {p.ClientID},
-		"code":          {code},
-		"redirect_uri":  {redirectURI},
-		"code_verifier": {verifier},
-	}
-	tok, err := postTokenForm(ctx, client, tokenEndpoint, form)
-	if err != nil {
-		return nil, err
-	}
-	return buildStoredCredential(p, tokenEndpoint, scopes, tok, time.Now()), nil
 }
 
 type deviceAuthResponse struct {
@@ -289,10 +217,7 @@ type deviceAuthResponse struct {
 
 // LoginDeviceCode runs RFC 8628 OAuth 2.0 Device Authorization Grant for headless/SSH terminals.
 func LoginDeviceCode(ctx context.Context, p LoginParams) (*StoredCredential, error) {
-	client := p.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
-	}
+	client := safeHTTPClient(p.HTTPClient, 30*time.Second)
 	_, tokenEndpoint, deviceEndpoint, err := resolveEndpoints(ctx, &p)
 	if err != nil {
 		return nil, err
@@ -318,8 +243,11 @@ func LoginDeviceCode(ctx context.Context, p LoginParams) (*StoredCredential, err
 	if err != nil {
 		return nil, fmt.Errorf("device authorization request: %w", err)
 	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, readErr := readBoundedBody(resp.Body, maxOIDCBodyBytes)
 	resp.Body.Close()
+	if readErr != nil {
+		return nil, fmt.Errorf("read device authorization response: %w", readErr)
+	}
 
 	var dev deviceAuthResponse
 	if err := json.Unmarshal(body, &dev); err != nil {
@@ -330,6 +258,14 @@ func LoginDeviceCode(ctx context.Context, p LoginParams) (*StoredCredential, err
 	}
 	if dev.DeviceCode == "" || dev.VerificationURI == "" {
 		return nil, errors.New("incomplete device authorization response from IdP")
+	}
+	if err := validateOIDCEndpoint("verification_uri", dev.VerificationURI); err != nil {
+		return nil, err
+	}
+	if dev.VerificationURIComplete != "" {
+		if err := validateOIDCEndpoint("verification_uri_complete", dev.VerificationURIComplete); err != nil {
+			return nil, err
+		}
 	}
 
 	out := p.Out
@@ -380,215 +316,4 @@ func LoginDeviceCode(ctx context.Context, p LoginParams) (*StoredCredential, err
 		}
 		return buildStoredCredential(p, tokenEndpoint, scopes, tok, time.Now()), nil
 	}
-}
-
-// RefreshToken refreshes an expired StoredCredential using its OAuth refresh_token.
-func RefreshToken(ctx context.Context, client *http.Client, cred *StoredCredential) (*StoredCredential, error) {
-	if cred == nil || cred.RefreshToken == "" || cred.TokenEndpoint == "" || cred.ClientID == "" {
-		return nil, errors.New("credential cannot be refreshed; run `plat5 login`")
-	}
-	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
-	}
-	form := url.Values{
-		"grant_type":    {"refresh_token"},
-		"client_id":     {cred.ClientID},
-		"refresh_token": {cred.RefreshToken},
-	}
-	tok, err := postTokenForm(ctx, client, cred.TokenEndpoint, form)
-	if err != nil {
-		return nil, err
-	}
-	updated := *cred
-	if tok.AccessToken != "" {
-		updated.AccessToken = tok.AccessToken
-	}
-	if tok.IDToken != "" {
-		updated.IDToken = tok.IDToken
-	}
-	if tok.RefreshToken != "" {
-		updated.RefreshToken = tok.RefreshToken
-	}
-	if tok.ExpiresIn > 0 {
-		updated.ExpiresAt = time.Now().UTC().Add(time.Duration(tok.ExpiresIn) * time.Second)
-	}
-	return &updated, nil
-}
-
-type oauthPollError struct {
-	code string
-	desc string
-}
-
-func pollDeviceToken(ctx context.Context, client *http.Client, endpoint string, form url.Values) (*tokenResponse, *oauthPollError) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
-	if err != nil {
-		return nil, &oauthPollError{code: "request_error", desc: err.Error()}
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, &oauthPollError{code: "network_error", desc: err.Error()}
-	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	resp.Body.Close()
-	var tok tokenResponse
-	if err := json.Unmarshal(body, &tok); err != nil {
-		return nil, &oauthPollError{code: "decode_error", desc: err.Error()}
-	}
-	if resp.StatusCode >= 400 || tok.Error != "" {
-		code := tok.Error
-		if code == "" {
-			code = fmt.Sprintf("http_%d", resp.StatusCode)
-		}
-		return nil, &oauthPollError{code: code, desc: tok.ErrorDescription}
-	}
-	return &tok, nil
-}
-
-func postTokenForm(ctx context.Context, client *http.Client, endpoint string, form url.Values) (*tokenResponse, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("token exchange %s: %w", endpoint, err)
-	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	resp.Body.Close()
-	var tok tokenResponse
-	if err := json.Unmarshal(body, &tok); err != nil {
-		return nil, fmt.Errorf("decode token response (HTTP %d): %w", resp.StatusCode, err)
-	}
-	if resp.StatusCode >= 400 || tok.Error != "" {
-		return nil, fmt.Errorf("token exchange failed (%s): %s", tok.Error, tok.ErrorDescription)
-	}
-	if tok.AccessToken == "" && tok.IDToken == "" {
-		return nil, errors.New("token response contained neither access_token nor id_token")
-	}
-	return &tok, nil
-}
-
-func buildStoredCredential(p LoginParams, tokenEndpoint string, scopes []string, tok *tokenResponse, now time.Time) *StoredCredential {
-	ts := p.TokenSource
-	if ts == "" {
-		ts = "access_token"
-	}
-	var exp time.Time
-	if tok.ExpiresIn > 0 {
-		exp = now.UTC().Add(time.Duration(tok.ExpiresIn) * time.Second)
-	}
-	return &StoredCredential{
-		Issuer:        p.Issuer,
-		IssuerName:    p.IssuerName,
-		ClientID:      p.ClientID,
-		Audience:      p.Audience,
-		Scopes:        scopes,
-		TokenSource:   ts,
-		TokenEndpoint: tokenEndpoint,
-		AccessToken:   tok.AccessToken,
-		IDToken:       tok.IDToken,
-		RefreshToken:  tok.RefreshToken,
-		ExpiresAt:     exp,
-	}
-}
-
-// ReadTokenFile reads a bearer token from a file (e.g. Kubernetes projected ServiceAccount token).
-func ReadTokenFile(path string) (string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", fmt.Errorf("read token file %s: %w", path, err)
-	}
-	tok := strings.TrimSpace(string(data))
-	if tok == "" {
-		return "", fmt.Errorf("token file %s is empty", path)
-	}
-	return tok, nil
-}
-
-// ExecTokenCmd runs an external credential helper command and returns its trimmed stdout.
-func ExecTokenCmd(ctx context.Context, command string) (string, error) {
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(ctx, "cmd", "/C", command)
-	} else {
-		cmd = exec.CommandContext(ctx, "sh", "-c", command)
-	}
-	out, err := cmd.Output()
-	if err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) && len(ee.Stderr) > 0 {
-			return "", fmt.Errorf("token command failed: %s", strings.TrimSpace(string(ee.Stderr)))
-		}
-		return "", fmt.Errorf("token command failed: %w", err)
-	}
-	tok := strings.TrimSpace(string(out))
-	if tok == "" {
-		return "", errors.New("token command produced empty output")
-	}
-	return tok, nil
-}
-
-// FetchGitHubOIDC requests a short-lived workload OIDC JWT from GitHub Actions'
-// standard ACTIONS_ID_TOKEN_REQUEST_URL endpoint.
-func FetchGitHubOIDC(ctx context.Context, client *http.Client, audience string) (string, error) {
-	reqURL := strings.TrimSpace(os.Getenv("ACTIONS_ID_TOKEN_REQUEST_URL"))
-	reqTok := strings.TrimSpace(os.Getenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN"))
-	if reqURL == "" || reqTok == "" {
-		return "", nil
-	}
-	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
-	}
-	u, err := url.Parse(reqURL)
-	if err != nil {
-		return "", fmt.Errorf("invalid ACTIONS_ID_TOKEN_REQUEST_URL: %w", err)
-	}
-	if audience != "" {
-		q := u.Query()
-		q.Set("audience", audience)
-		u.RawQuery = q.Encode()
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+reqTok)
-	req.Header.Set("Accept", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("fetch GitHub Actions OIDC token: %w", err)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("fetch GitHub Actions OIDC token: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-	var out struct {
-		Value string `json:"value"`
-	}
-	if err := json.Unmarshal(body, &out); err != nil || out.Value == "" {
-		return "", errors.New("GitHub Actions OIDC response missing token value")
-	}
-	return out.Value, nil
-}
-
-// GitLabOIDCToken returns the standard GitLab CI id_tokens export if set.
-func GitLabOIDCToken() string {
-	return strings.TrimSpace(os.Getenv("PLAT5_OIDC_TOKEN"))
-}
-
-func openBrowser(targetURL string) error {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.Command("open", targetURL)
-	case "windows":
-		cmd = exec.Command("cmd", "/c", "start", "", targetURL)
-	default:
-		cmd = exec.Command("xdg-open", targetURL)
-	}
-	return cmd.Start()
 }

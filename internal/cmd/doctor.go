@@ -1,35 +1,41 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/plat5dev/cli/internal/compose"
 	"github.com/plat5dev/cli/internal/config"
-	"github.com/plat5dev/cli/internal/controlplane"
 	"github.com/plat5dev/cli/internal/ports"
 	"github.com/plat5dev/cli/internal/stack"
-	plat5cfg "github.com/plat5dev/plat5/pkg/config"
+	plat5proj "github.com/plat5dev/plat5/pkg/config/project"
 	"github.com/spf13/cobra"
 )
 
-var doctorCmd = &cobra.Command{
-	Use:   "doctor",
-	Short: "Check Docker, plat5.local.yml, plat5.yml, and ports",
-	Args:  cobra.NoArgs,
-	RunE:  runDoctor,
+func newDoctorCmd() *cobra.Command {
+	cpFlags := &controlPlaneFlags{}
+	cmd := &cobra.Command{
+		Use:   "doctor",
+		Short: "Check Docker, plat5.local.yml, plat5.yml, and ports",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runDoctor(cmd.Context(), cpFlags)
+		},
+	}
+	cpFlags.addFlags(cmd)
+	return cmd
 }
 
-func init() {
-	addControlPlaneURLFlag(doctorCmd)
-	doctorCmd.Flags().StringVar(&flagToken, "token", "", "Control plane bearer token / JWT (or PLAT5_TOKEN). Default: plat5.local.yml admin_token, else "+config.DefaultAdminToken)
-}
-
-func runDoctor(cmd *cobra.Command, args []string) error {
+func runDoctor(ctx context.Context, cpFlags *controlPlaneFlags) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	failed := false
 	check := func(name string, err error) {
 		if err != nil {
@@ -42,7 +48,10 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 
 	check("docker", compose.DockerAvailable())
 
-	cfg, err := loadConfig()
+	cfg, err := loadConfigWithOverrides(config.Overrides{
+		ControlPlaneURL: cpFlags.url,
+		Token:           cpFlags.token,
+	})
 	if err != nil {
 		check(config.FileName, err)
 		return doctorExit(failed)
@@ -85,13 +94,16 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 			check("operator_idp_config", err)
 		}
 	}
-	if conf, err := plat5cfg.Load(cfg.ConfigPath); err != nil {
+	if conf, err := plat5proj.Load(cfg.ConfigPath); err != nil {
 		check(config.ConfigFileName, err)
-	} else if checked, problems, err := conf.Validate(); err != nil || len(problems) > 0 {
-		if err == nil {
-			err = errors.New(strings.Join(problems, "; "))
+	} else if checked, problems, err := conf.Validate(); err != nil {
+		check(config.ConfigFileName, err)
+	} else if len(problems) > 0 {
+		fmt.Printf("✗ %s (%d validation error(s)):\n", config.ConfigFileName, len(problems))
+		for _, p := range problems {
+			fmt.Printf("    %s\n", p)
 		}
-		check(config.ConfigFileName, err)
+		failed = true
 	} else {
 		check(fmt.Sprintf("%s: %d services", config.ConfigFileName, len(checked.Services)), nil)
 	}
@@ -113,12 +125,14 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	if running {
-		cp := controlplane.New(cfg.ControlPlaneURL, cfg.AdminToken)
-		if cp.Ready() {
-			check("control plane "+cfg.ControlPlaneURL, nil)
+	if running || cpFlags.url != "" {
+		cp, err := cpFlags.resolveClient(ctx)
+		if err != nil {
+			check("control plane auth", err)
+		} else if cp.ReadyContext(ctx) {
+			check("control plane "+cp.BaseURL, nil)
 		} else {
-			check("control plane "+cfg.ControlPlaneURL, errors.New("not ready (plat5 logs control-plane)"))
+			check("control plane "+cp.BaseURL, errors.New("not ready (plat5 logs control-plane)"))
 		}
 	} else {
 		fmt.Println("· not running (plat5 start)")
@@ -133,17 +147,36 @@ func doctorExit(failed bool) error {
 	return nil
 }
 
-// checkEnvFileGitIgnored warns when a local secrets file exists inside a git
-// repo and is not covered by .gitignore.
+// checkEnvFileGitIgnored warns when a local secrets file lives inside a git
+// worktree and is not covered by .gitignore. Files outside the repo are skipped.
 func checkEnvFileGitIgnored(dir, envFile string) {
 	if _, err := exec.LookPath("git"); err != nil {
 		return
 	}
-	inRepo := exec.Command("git", "-C", dir, "rev-parse", "--is-inside-work-tree")
-	if err := inRepo.Run(); err != nil {
+	topOut, err := exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel").Output()
+	if err != nil {
 		return
 	}
-	if err := exec.Command("git", "-C", dir, "check-ignore", "-q", envFile).Run(); err != nil {
+	repoRoot := strings.TrimSpace(string(topOut))
+	if repoRoot == "" {
+		return
+	}
+	if realRoot, err := filepath.EvalSymlinks(repoRoot); err == nil {
+		repoRoot = realRoot
+	}
+	absEnv, err := filepath.Abs(envFile)
+	if err != nil {
+		return
+	}
+	if realEnv, err := filepath.EvalSymlinks(absEnv); err == nil {
+		absEnv = realEnv
+	}
+	rel, err := filepath.Rel(repoRoot, absEnv)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		// Secret file lives outside the git repository — nothing to check in .gitignore.
+		return
+	}
+	if err := exec.Command("git", "-C", repoRoot, "check-ignore", "-q", "--", rel).Run(); err != nil {
 		fmt.Printf("! %s is not in .gitignore (local secrets should never be committed)\n", relPath(dir, envFile))
 	} else {
 		fmt.Printf("✓ %s ignored by git\n", relPath(dir, envFile))

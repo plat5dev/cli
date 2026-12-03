@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/url"
@@ -11,7 +12,8 @@ import (
 	"github.com/plat5dev/cli/internal/config"
 	"github.com/plat5dev/cli/internal/controlplane"
 	"github.com/plat5dev/cli/internal/devseed"
-	plat5cfg "github.com/plat5dev/plat5/pkg/config"
+	plat5auth "github.com/plat5dev/plat5/pkg/config/auth"
+	plat5proj "github.com/plat5dev/plat5/pkg/config/project"
 	"gopkg.in/yaml.v3"
 )
 
@@ -19,12 +21,12 @@ import (
 // without the prompt: start is not interactive. The first apply, against
 // revision 0, prints only the summary: the whole config is new. A blocked plan
 // is printed and refused. Then it reports where gateway and identity replicas stand.
-func applyForStart(client *controlplane.Client, cfg *plat5cfg.LoadedConfig, w io.Writer) error {
-	p, err := client.DryRun(cfg.Flat)
+func applyForStart(ctx context.Context, client *controlplane.Client, cfg *plat5proj.LoadedConfig, w io.Writer) error {
+	p, err := client.DryRunContext(ctx, cfg.Flat)
 	if err != nil {
 		return explain(cfg, err)
 	}
-	if p.Empty() {
+	if p.IsEmpty() {
 		fmt.Fprintf(w, "  No changes: revision %d matches %s.\n", p.Revision, cfg.Path)
 		return nil
 	}
@@ -37,12 +39,12 @@ func applyForStart(client *controlplane.Client, cfg *plat5cfg.LoadedConfig, w io
 	if p.Summary.Blocked > 0 {
 		return fmt.Errorf("the plan has blocked changes; nothing applied")
 	}
-	applied, err := client.ApplyConfig(applyBody(cfg.Flat, p.Revision))
+	applied, err := client.ApplyConfigContext(ctx, applyBody(cfg.Flat, p.Revision), controlplane.ApplyOptions{})
 	if err != nil {
 		return explain(cfg, err)
 	}
 	fmt.Fprintf(w, "  Applied revision %d.\n", applied.Revision)
-	return reportGateway(client, applied.Revision, w, "  ")
+	return reportGateway(ctx, client, applied.Revision, w, "  ")
 }
 
 // rootKinds is the config's root kinds, by name, with each one's collection at
@@ -52,8 +54,10 @@ func rootKinds(flat map[string]any) []devseed.RootKind {
 	var out []devseed.RootKind
 	for name, raw := range kinds {
 		k, _ := raw.(map[string]any)
-		if _, ok := k["parent"]; ok {
-			continue
+		if parent, ok := k["parent"]; ok && parent != nil {
+			if ps, ok := parent.(string); !ok || strings.TrimSpace(ps) != "" {
+				continue
+			}
 		}
 		path, _ := k["path"].(string)
 		collection, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
@@ -71,7 +75,15 @@ func collectURLHosts(flat map[string]any, cfg config.Resolved) []string {
 	seen := map[string]bool{}
 	var out []string
 	add := func(rawURL string) {
-		u, err := url.Parse(strings.TrimSpace(rawURL))
+		s := strings.TrimSpace(rawURL)
+		if s == "" {
+			return
+		}
+		if !strings.Contains(s, "://") {
+			// Handle schemeless host:port values such as OTLP gRPC endpoints (collector:4317).
+			s = "http://" + s
+		}
+		u, err := url.Parse(s)
 		if err != nil || u.Hostname() == "" || seen[u.Hostname()] {
 			return
 		}
@@ -102,7 +114,7 @@ func collectURLHosts(flat map[string]any, cfg config.Resolved) []string {
 		if idpPath == "" {
 			continue
 		}
-		if idpCfg, err := plat5cfg.LoadIDPConfigFile(idpPath); err == nil {
+		if idpCfg, err := plat5auth.LoadIDPConfigFile(idpPath); err == nil {
 			for _, iss := range idpCfg.Issuers {
 				add(iss.JWKSURI)
 				add(iss.Issuer)

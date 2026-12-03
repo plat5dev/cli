@@ -37,7 +37,6 @@ func TestPrintRoutes(t *testing.T) {
 	}
 }
 
-// routesConfig writes a valid plat5.yml with one service and returns its path.
 func routesConfig(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -46,6 +45,7 @@ roles: { admin: { permissions: ["*"], bindable_at: [organization] } }
 creator_role: admin
 rate_limits: { standard: { requests: 60, window: 60s } }
 defaults: { rate_limit: [standard] }
+identity: true
 services: [services/e10s.yml]
 `
 	e10s := "e10s:\n  url: http://e10s:3000\n  scopes:\n    public:\n      routes:\n        - { path: /health, methods: [GET] }\n"
@@ -55,9 +55,36 @@ services: [services/e10s.yml]
 	return filepath.Join(dir, "plat5.yml")
 }
 
-// dryRunServer answers POST /apply?dry_run=true with status and body, and
-// keeps the config it was sent. --control-plane-url points at it.
-func dryRunServer(t *testing.T, status int, body string) *map[string]any {
+// By default, `plat5 routes list` expands routes completely offline with no control plane running (D-4).
+func TestRoutesListOfflineByDefault(t *testing.T) {
+	path := routesConfig(t)
+	cmd := newRoutesListCmd()
+	cmd.SetArgs([]string{path})
+	out := captureStdout(t, func() {
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, want := range []string{
+		"e10s  http://e10s:3000",
+		"GET     /health",
+		"identity  http://identity:3000",
+		"/orgs/{organization}/members",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("offline routes missing %q:\n%s", want, out)
+		}
+	}
+
+	// Passing --control-plane-url without --live is rejected cleanly.
+	bad := newRoutesListCmd()
+	bad.SetArgs([]string{"--control-plane-url", "http://127.0.0.1:5402", path})
+	if err := bad.Execute(); err == nil || !strings.Contains(err.Error(), "require --live") {
+		t.Fatalf("expected --live requirement error, got %v", err)
+	}
+}
+
+func dryRunServer(t *testing.T, status int, body string) (string, *map[string]any) {
 	t.Helper()
 	sent := map[string]any{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -70,14 +97,12 @@ func dryRunServer(t *testing.T, status int, body string) *map[string]any {
 		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(srv.Close)
-	flagControlPlaneURL = srv.URL
-	t.Cleanup(func() { flagControlPlaneURL = "" })
-	return &sent
+	return srv.URL, &sent
 }
 
-// routes list sends the config as a dry run and prints the services it answers.
-func TestRoutesListPrintsTheDryRunsRoutes(t *testing.T) {
-	sent := dryRunServer(t, http.StatusOK, `{"revision": 3, "summary": {"add": 0, "change": 0, "remove": 0, "blocked": 0}, "changes": [],
+func TestRoutesListLivePrintsTheDryRunsRoutes(t *testing.T) {
+	clearAuthEnv(t)
+	url, sent := dryRunServer(t, http.StatusOK, `{"revision": 3, "summary": {"add": 0, "change": 0, "remove": 0, "blocked": 0}, "changes": [],
 		"services": {
 			"e10s": {"url": "http://e10s:3000", "timeouts": {"connect": "10s", "read": "30s"}, "max_body_bytes": 10485760, "routes": [
 				{"path": "/health", "method": "GET", "scope": "public", "upstream": "/health", "permissions": null, "rate_limit": ["standard"], "audit": false, "allow_deleted": false}
@@ -87,8 +112,10 @@ func TestRoutesListPrintsTheDryRunsRoutes(t *testing.T) {
 			]}
 		}}`)
 	path := routesConfig(t)
+	cmd := newRoutesListCmd()
+	cmd.SetArgs([]string{"--live", "--control-plane-url", url, path})
 	out := captureStdout(t, func() {
-		if err := runRoutesList(routesListCmd, []string{path}); err != nil {
+		if err := cmd.Execute(); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -105,13 +132,15 @@ func TestRoutesListPrintsTheDryRunsRoutes(t *testing.T) {
 	}
 }
 
-// A config the control plane refuses prints its errors as plan does.
-func TestRoutesListPrintsARefusal(t *testing.T) {
-	dryRunServer(t, http.StatusUnprocessableEntity, `{"error":{"code":"VALIDATION_ERROR","message":"x","details":{"fields":[
+func TestRoutesListLivePrintsARefusal(t *testing.T) {
+	clearAuthEnv(t)
+	url, _ := dryRunServer(t, http.StatusUnprocessableEntity, `{"error":{"code":"VALIDATION_ERROR","message":"x","details":{"fields":[
 		{"path":"services.e10s.scopes.public.routes[0].path","message":"two routes of one shape"}]}}}`)
 	path := routesConfig(t)
+	cmd := newRoutesListCmd()
+	cmd.SetArgs([]string{"--live", "--control-plane-url", url, path})
 	var err error
-	stderr := captureStderr(t, func() { err = runRoutesList(routesListCmd, []string{path}) })
+	stderr := captureStderr(t, func() { err = cmd.Execute() })
 	if err == nil || !strings.Contains(err.Error(), "VALIDATION_ERROR") {
 		t.Fatalf("got %v", err)
 	}
@@ -120,8 +149,6 @@ func TestRoutesListPrintsARefusal(t *testing.T) {
 	}
 }
 
-// The control plane's fixture feeds decode as the dry run's services, no field
-// unknown: they're the same shape.
 func TestFixtureFeedServicesDecode(t *testing.T) {
 	feeds, _ := filepath.Glob(filepath.Join(planFixtures, "*", "gateway-feed.json"))
 	if len(feeds) == 0 {

@@ -13,26 +13,28 @@ import (
 // build, unless go install stamped a release's module version.
 var Version = "dev"
 
-var versionCmd = &cobra.Command{
-	Use:   "version",
-	Short: "Print the CLI version, and the image versions plat5.local.yml pins",
-	Args:  cobra.NoArgs,
-	Run: func(cmd *cobra.Command, args []string) {
-		fmt.Printf("plat5 %s\n", cliVersion())
-		cfg, err := loadConfig()
-		if err != nil {
-			return
-		}
-		fmt.Printf("\nplat5.local.yml pins (plat5 init wrote the latest release of each):\n")
-		for _, k := range cfg.NeededVersions() {
-			if src := cfg.Source[k]; src != "" {
-				fmt.Printf("  %-17s built from %s\n", k, src)
-				continue
+func newVersionCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "version",
+		Short: "Print the CLI version, and the image versions plat5.local.yml pins",
+		Args:  cobra.NoArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			fmt.Printf("plat5 %s\n", cliVersion())
+			cfg, err := loadConfig()
+			if err != nil {
+				return
 			}
-			fmt.Printf("  %-17s %s\n", k, cfg.Versions[k])
-		}
-		fmt.Println("\nChange a pin under versions: in plat5.local.yml.")
-	},
+			fmt.Printf("\nplat5.local.yml pins (plat5 init wrote the latest release of each):\n")
+			for _, k := range cfg.NeededVersions() {
+				if src := cfg.Source[k]; src != "" {
+					fmt.Printf("  %-17s built from %s\n", k, src)
+					continue
+				}
+				fmt.Printf("  %-17s %s\n", k, cfg.Versions[k])
+			}
+			fmt.Println("\nChange a pin under versions: in plat5.local.yml.")
+		},
+	}
 }
 
 // cliVersion is the release version: the -ldflags one, or the module version of

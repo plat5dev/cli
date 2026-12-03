@@ -6,36 +6,28 @@ package blueprint
 
 import (
 	"bytes"
-	"encoding/base64"
 	"fmt"
 	"io/fs"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
-	"text/template"
 
 	"github.com/plat5dev/cli/internal/config"
+	"github.com/plat5dev/cli/internal/fsutil"
 	"github.com/plat5dev/cli/internal/plugin"
-	plat5cfg "github.com/plat5dev/plat5/pkg/config"
+	plat5proj "github.com/plat5dev/plat5/pkg/config/project"
 	"gopkg.in/yaml.v3"
 )
 
 // DefaultOperatorYML is the baseline portable operator.yml written when the
-// operator module is enabled (infra URLs live in env: CONTROL_PLANE_URL,
-// AUTHORIZER_URL, AUTHORIZER_TOKEN).
+// operator module is enabled (core service and infra URLs live in env:
+// CONTROL_PLANE_URL, IDENTITY_URL, PLAT5_AUDIT_URL, OPERATOR_AUDIT_URL,
+// AUTHORIZER_URL, AUTHORIZER_TOKEN) (D-2).
 const DefaultOperatorYML = `# Operator gateway config (https://github.com/plat5dev/operator/blob/master/docs/reference/config.md).
-services:
-  identity:
-    url: http://identity:3000
-    internal_url: http://identity:3001
-  audit:
-    url: http://audit:3002
-    internal_url: http://audit:3003
-  operator-audit:
-    url: http://operator-audit:5005
-    internal_url: http://operator-audit:8005
+# Core service URLs (identity, audit, operator-audit) and authorizer connection
+# settings are supplied via environment variables rather than hardcoded here.
+services: {}
 
 authorizer:
   mode: disabled
@@ -51,8 +43,7 @@ type Spec struct {
 	NoOperatorAuth  bool
 	Versions        map[string]string
 	Sources         map[string]string
-	// SelectedRefs records original CLI references by slot for reproducing the command.
-	SelectedRefs map[string][]string
+	SelectedRefs    map[string][]string
 }
 
 // ExistingProject holds the current files of an existing project for Day-2 `plat5 add`.
@@ -66,7 +57,7 @@ type ExistingProject struct {
 	EnvExample         []byte
 	EnvLocal           []byte
 	Gitignore          []byte
-	ServiceFiles       map[string][]byte // e.g. "services/api.yml" -> bytes
+	ServiceFiles       map[string][]byte
 	PermissionSep      string
 	HasOperator        bool
 	HasCustomerConsole bool
@@ -75,7 +66,11 @@ type ExistingProject struct {
 // LoadExisting reads an existing project directory into an ExistingProject snapshot.
 func LoadExisting(dir string) (*ExistingProject, error) {
 	readOpt := func(rel string) []byte {
-		b, err := os.ReadFile(filepath.Join(dir, rel))
+		p, err := fsutil.EnsureWithin(dir, filepath.FromSlash(rel))
+		if err != nil {
+			return nil
+		}
+		b, err := os.ReadFile(p)
 		if err != nil {
 			return nil
 		}
@@ -102,7 +97,7 @@ func LoadExisting(dir string) (*ExistingProject, error) {
 		return nil, fmt.Errorf("plat5.yml: %w", err)
 	}
 	ep.PermissionSep = permissionSeparatorFromPlat5(ep.Plat5YML)
-	if listed, err := plat5cfg.ServiceFiles(top, "plat5.yml"); err == nil {
+	if listed, err := plat5proj.ServiceFiles(top, "plat5.yml"); err == nil {
 		for _, rel := range listed {
 			if data := readOpt(rel); data != nil {
 				ep.ServiceFiles[filepath.ToSlash(filepath.Clean(rel))] = data
@@ -124,91 +119,9 @@ func LoadExisting(dir string) (*ExistingProject, error) {
 	return ep, nil
 }
 
-// OpKind describes what a FileOp does.
-type OpKind string
-
-const (
-	OpCreate OpKind = "create"
-	OpUpdate OpKind = "update"
-)
-
-// FileOp is one file write planned by Build.
-type FileOp struct {
-	Kind    OpKind
-	Path    string // project-relative slash path
-	Data    []byte
-	Mode    os.FileMode
-	Summary string
-}
-
-// Plan is the validated output of Build.
-type Plan struct {
-	Ops          []FileOp
-	Next         []string
-	Warnings     []string
-	ReproduceCmd string
-}
-
-// FormatDryRun renders a human-readable summary of the plan.
-func (p *Plan) FormatDryRun() string {
-	var b strings.Builder
-	for _, op := range p.Ops {
-		sym := "+"
-		if op.Kind == OpUpdate {
-			sym = "~"
-		}
-		if op.Summary != "" {
-			fmt.Fprintf(&b, "  %s %-36s (%s)\n", sym, op.Path, op.Summary)
-		} else {
-			fmt.Fprintf(&b, "  %s %s\n", sym, op.Path)
-		}
-	}
-	for _, w := range p.Warnings {
-		fmt.Fprintf(&b, "  ! %s\n", w)
-	}
-	return b.String()
-}
-
-// Apply writes every FileOp in the plan under dir.
-func (p *Plan) Apply(dir string, force bool) ([]string, error) {
-	absRoot, err := filepath.Abs(dir)
-	if err != nil {
-		return nil, err
-	}
-	for _, op := range p.Ops {
-		if _, err := validateRelPath(op.Path, false); err != nil {
-			return nil, fmt.Errorf("plan path %q: %w", op.Path, err)
-		}
-		target := filepath.Join(absRoot, filepath.FromSlash(op.Path))
-		if !isWithinDir(absRoot, target) {
-			return nil, fmt.Errorf("plan path %q escapes project directory", op.Path)
-		}
-		if !force && op.Kind == OpCreate {
-			if _, err := os.Stat(target); err == nil {
-				return nil, fmt.Errorf("%s already exists (--force to overwrite)", op.Path)
-			}
-		}
-	}
-	var written []string
-	for _, op := range p.Ops {
-		target := filepath.Join(absRoot, filepath.FromSlash(op.Path))
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return written, err
-		}
-		mode := op.Mode
-		if mode == 0 {
-			mode = 0o644
-		}
-		if err := os.WriteFile(target, op.Data, mode); err != nil {
-			return written, err
-		}
-		written = append(written, op.Path)
-	}
-	return written, nil
-}
-
 // Build executes the deterministic composition pipeline in memory and validates
-// the resulting plat5.yml, idp.yml, and plat5.local.yml before returning a Plan.
+// the resulting plat5.yml, idp.yml, plat5.local.yml, and secret hygiene before
+// returning a Plan.
 func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Plan, error) {
 	isAdd := existing != nil
 	if spec.ProjectID == "" {
@@ -218,7 +131,6 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		spec.SecretBrand = config.DefaultSecretBrand
 	}
 
-	// Determine active operator, consoles, and permission separator.
 	hasOperator := !spec.NoOperator
 	if isAdd {
 		hasOperator = existing.HasOperator
@@ -251,15 +163,12 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		}
 	}
 
-	// Check conflicts, operator, and authorizer requirements early.
 	if err := checkPluginCompatibility(plugins, hasOperator, existing); err != nil {
 		return nil, err
 	}
 
-	// Sort plugins into deterministic stage order.
 	ordered := orderPlugins(plugins)
 
-	// Build Selected map and Services list for template context.
 	selected := map[string]string{}
 	var serviceNames []string
 	if isAdd {
@@ -280,7 +189,6 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		}
 	}
 
-	// Working state for root files.
 	var (
 		plat5Bytes        []byte
 		localBytes        []byte
@@ -325,13 +233,15 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 			return nil, fmt.Errorf("default plat5.yml: %w", err)
 		}
 		plat5Bytes = []byte(renderedDefault)
-		localBytes = baseLocalYML(spec, hasOperator)
+		localBytes, err = baseLocalYML(spec, hasOperator)
+		if err != nil {
+			return nil, fmt.Errorf("default %s: %w", config.FileName, err)
+		}
 		if hasOperator {
 			operatorBytes = []byte(DefaultOperatorYML)
 		}
 	}
 
-	// Check if switching authorizer on an existing project (warn about manual app code updates).
 	if isAdd {
 		for _, p := range ordered {
 			if p.Slot == plugin.SlotAuthorizer && p.Manifest.Capabilities.AuthorizerStyle != "rbac" {
@@ -340,17 +250,12 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		}
 	}
 
-	// Track secret prompt values across all plugins so we can verify no secret
-	// leaks into any non-.env.local output file.
 	type secretEntry struct {
 		plugin string
 		value  string
 	}
 	var allSecrets []secretEntry
 
-	// Split ordered plugins into Phase 1 (integrations that configure plat5.yml and
-	// local infra) and Phase 2 (starter templates and CI/deploy ops that adapt to the
-	// finalized plat5.yml kinds tree and authorizer mode).
 	var phase1, phase2 []*plugin.Plugin
 	for _, p := range ordered {
 		if isIntegrationSlot(p.Slot) {
@@ -376,8 +281,6 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 
 	applyPlugin := func(p *plugin.Plugin) error {
 		ctx := templateContext(spec, p, permSep, selected, serviceNames, hasOperator, hasCustomerConsole, assembledKinds, kindNames, rootKind, hasAuthorizer, managesRoles)
-
-		// Resolve prompt defaults.
 		resolvedPrompts, err := resolvePrompts(p, ctx)
 		if err != nil {
 			return fmt.Errorf("%s: %w", p.Manifest.Name, err)
@@ -391,10 +294,7 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 			}
 		}
 
-		// 1. Copy/render plugin files into target. Reuse the customer slot's default
-		// target only when the exact same compose-backed plugin fills both customer
-		// and operator slots so they share one container; non-compose plugins (e.g.
-		// Auth0/Okta idp.yml) keep separate slot directories so their configs stay distinct.
+		// 1. Copy/render plugin files into target.
 		hasCompose := p.Manifest.Fragments.InfraCompose != "" || p.Manifest.Fragments.Compose != ""
 		rawTarget := p.TargetDir()
 		reuseExistingCustomerTarget := false
@@ -410,6 +310,9 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 			targetDir, err = renderString(p.Manifest.Name+":target", rawTarget, ctx)
 			if err != nil {
 				return err
+			}
+			if err := plugin.ValidateSafeRelPath("target", targetDir, plugin.AllowsDotGitHub(p.Manifest.Type), true); err != nil {
+				return fmt.Errorf("%s: invalid target %q: %w", p.Manifest.Name, rawTarget, err)
 			}
 			targetDir, err = validateRelPath(targetDir, true)
 			if err != nil {
@@ -460,8 +363,6 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 				}
 			}
 		}
-		// If an authorizer plugin fills operator-authorizer with no explicit operator fragment,
-		// enable portable authzen mode in operator.yml (URL/token live in .env.local).
 		if hasOperator && p.Slot == plugin.SlotOperatorAuthorizer && len(p.Manifest.Fragments.Operator) == 0 {
 			if len(operatorBytes) == 0 {
 				operatorBytes = []byte(DefaultOperatorYML)
@@ -474,8 +375,7 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 			}
 		}
 
-		// 4. Apply fragments.local (remapping idp_config -> operator_idp_config and
-		// operator.auth: false when an IdP plugin fills operator-idp).
+		// 4. Apply fragments.local.
 		if len(p.Manifest.Fragments.Local) > 0 {
 			rendered, err := renderAny(p.Manifest.Name+":fragments.local", p.Manifest.Fragments.Local, ctx)
 			if err != nil {
@@ -503,7 +403,10 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 			if err != nil {
 				return fmt.Errorf("%s: invalid service src %q: %w", p.Manifest.Name, sf.Src, err)
 			}
-			srcPath := filepath.Join(p.Dir, filepath.FromSlash(cleanSrc))
+			srcPath, err := fsutil.EnsureWithin(p.Dir, filepath.FromSlash(cleanSrc))
+			if err != nil {
+				return fmt.Errorf("%s: invalid service src %q: %w", p.Manifest.Name, sf.Src, err)
+			}
 			raw, err := os.ReadFile(srcPath)
 			if err != nil {
 				return fmt.Errorf("%s: read service file %s: %w", p.Manifest.Name, sf.Src, err)
@@ -511,6 +414,9 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 			destRendered, err := renderString(p.Manifest.Name+":services.dest", sf.Dest, ctx)
 			if err != nil {
 				return err
+			}
+			if err := plugin.ValidateSafeRelPath("services.dest", destRendered, false, false); err != nil {
+				return fmt.Errorf("%s: invalid service dest %q: %w", p.Manifest.Name, sf.Dest, err)
 			}
 			destRel, err := validateRelPath(destRendered, false)
 			if err != nil {
@@ -529,13 +435,25 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 			serviceFiles[destRel] = raw
 		}
 
-		// 6. Track compose includes (infra vs app).
+		// 6. Track compose includes (infra vs app) with path validation.
 		if p.Manifest.Fragments.InfraCompose != "" {
+			if err := plugin.ValidateSafeRelPath("fragments.infra_compose", p.Manifest.Fragments.InfraCompose, false, false); err != nil {
+				return fmt.Errorf("%s: %w", p.Manifest.Name, err)
+			}
 			inc := joinRel(targetDir, p.Manifest.Fragments.InfraCompose)
+			if err := plugin.ValidateSafeRelPath("infra compose include", inc, false, false); err != nil {
+				return fmt.Errorf("%s: %w", p.Manifest.Name, err)
+			}
 			infraIncludes = append(infraIncludes, inc)
 		}
 		if p.Manifest.Fragments.Compose != "" {
+			if err := plugin.ValidateSafeRelPath("fragments.compose", p.Manifest.Fragments.Compose, false, false); err != nil {
+				return fmt.Errorf("%s: %w", p.Manifest.Name, err)
+			}
 			inc := joinRel(targetDir, p.Manifest.Fragments.Compose)
+			if err := plugin.ValidateSafeRelPath("app compose include", inc, false, false); err != nil {
+				return fmt.Errorf("%s: %w", p.Manifest.Name, err)
+			}
 			appIncludes = append(appIncludes, inc)
 		}
 		if p.Slot == plugin.SlotCustomerConsole && p.Manifest.App.Web != "" {
@@ -565,7 +483,6 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 			if err != nil {
 				return err
 			}
-			// Omit optional templated env entries whose prompt resolved to empty.
 			if strings.Contains(e.Value, "[[") && strings.TrimSpace(val) == "" {
 				continue
 			}
@@ -590,15 +507,13 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		return nil
 	}
 
-	// Phase 1: Integrations (authorizer, idp, operator-idp, operator-authorizer, observability).
+	// Phase 1: Integrations.
 	for _, p := range phase1 {
 		if err := applyPlugin(p); err != nil {
 			return nil, err
 		}
 	}
 
-	// Reconcile permission_separator in plat5.yml when a customer authorizer plugin
-	// was added or switched on Day-2 add.
 	if customerAuthorizerAdded {
 		if permSep != config.DefaultPermissionSeparator {
 			var err error
@@ -615,115 +530,37 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		}
 	}
 
-	// Reconcile fields incompatible with an external authorizer:
-	// - When an external authorizer with authorizer.roles_property (e.g. Cerbos)
-	//   is added to a project that has no roles: (e.g. switching from Topaz),
-	//   seed default roles and creator_role so plat5.yml stays valid.
-	// - authorizer without roles: strip kinds.<k>.bind_creator, authorizer.roles_property,
-	//   and authorizer.require_roles.
-	// - authorizer with roles: strip roles.<r>.permissions and custom_roles
-	//   so the external PDP is the single source of truth for role->action rules.
-	if hasExternalAuthorizer(plat5Bytes) {
-		if !hasRoles(plat5Bytes) && addedAuthorizerWantsRolesProp {
-			var err error
-			plat5Bytes, err = seedDefaultAuthorizerRoles(plat5Bytes)
-			if err != nil {
-				return nil, fmt.Errorf("seed default roles for authorizer: %w", err)
-			}
-			warnings = append(warnings, "seeded default roles (admin, member, developer, viewer) and creator_role: admin in plat5.yml for authorizer with roles_property; review roles and policies")
-		}
-		if hasRoles(plat5Bytes) {
-			var top struct {
-				Roles       map[string]map[string]any `yaml:"roles"`
-				CustomRoles any                       `yaml:"custom_roles"`
-			}
-			if yaml.Unmarshal(plat5Bytes, &top) == nil {
-				patch := map[string]any{}
-				rolePatch := map[string]any{}
-				for rName, rm := range top.Roles {
-					if _, has := rm["permissions"]; has {
-						rolePatch[rName] = map[string]any{"permissions": nil}
-					}
-				}
-				if len(rolePatch) > 0 {
-					patch["roles"] = rolePatch
-				}
-				if top.CustomRoles != nil {
-					patch["custom_roles"] = nil
-				}
-				if len(patch) > 0 {
-					var err error
-					plat5Bytes, err = MergeYAMLNode(plat5Bytes, patch)
-					if err != nil {
-						return nil, fmt.Errorf("strip authorizer-incompatible RBAC fields: %w", err)
-					}
-				}
-			}
-		} else {
-			var top struct {
-				Kinds      map[string]map[string]any `yaml:"kinds"`
-				Authorizer map[string]any            `yaml:"authorizer"`
-			}
-			if yaml.Unmarshal(plat5Bytes, &top) == nil {
-				patch := map[string]any{}
-				kindPatch := map[string]any{}
-				for kName, km := range top.Kinds {
-					if _, has := km["bind_creator"]; has {
-						kindPatch[kName] = map[string]any{"bind_creator": nil}
-					}
-				}
-				if len(kindPatch) > 0 {
-					patch["kinds"] = kindPatch
-				}
-				authzPatch := map[string]any{}
-				if _, has := top.Authorizer["roles_property"]; has {
-					authzPatch["roles_property"] = nil
-				}
-				if _, has := top.Authorizer["require_roles"]; has {
-					authzPatch["require_roles"] = nil
-				}
-				if len(authzPatch) > 0 {
-					patch["authorizer"] = authzPatch
-				}
-				if len(patch) > 0 {
-					var err error
-					plat5Bytes, err = MergeYAMLNode(plat5Bytes, patch)
-					if err != nil {
-						return nil, fmt.Errorf("strip authorizer-incompatible fields: %w", err)
-					}
-				}
-			}
-		}
+	var authzWarns []string
+	var err error
+	plat5Bytes, authzWarns, err = reconcileExternalAuthorizer(plat5Bytes, addedAuthorizerWantsRolesProp)
+	if err != nil {
+		return nil, err
 	}
+	warnings = append(warnings, authzWarns...)
 
-	// Refresh Kinds & authz flags from the finalized plat5.yml before rendering templates.
 	refreshPlat5Meta()
 
-	// Phase 2: Templates & Ops (service, customer-console, operator-console, ci, deploy).
+	// Phase 2: Templates & Ops.
 	for _, p := range phase2 {
 		if err := applyPlugin(p); err != nil {
 			return nil, err
 		}
 	}
 
-	// Ensure plat5.yml lists every user service file in deterministic order.
 	svcPaths := make([]string, 0, len(serviceFiles))
 	for rel := range serviceFiles {
 		svcPaths = append(svcPaths, rel)
 	}
 	sort.Strings(svcPaths)
 	if len(svcPaths) > 0 {
-		var err error
 		plat5Bytes, err = AppendYAMLSequence(plat5Bytes, "services", svcPaths)
 		if err != nil {
 			return nil, fmt.Errorf("update plat5.yml services: %w", err)
 		}
 	}
 
-	// Wire compose includes and console settings into plat5.local.yml.
 	localPatch := map[string]any{}
 	if len(infraIncludes) > 0 {
-		var err error
 		infraComposeBytes, err = AppendYAMLSequence(infraComposeBytes, "include", infraIncludes)
 		if err != nil {
 			return nil, fmt.Errorf("docker-compose.infra.yml: %w", err)
@@ -731,7 +568,6 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		localPatch["infra"] = map[string]any{"compose": "./docker-compose.infra.yml"}
 	}
 	if len(appIncludes) > 0 {
-		var err error
 		appComposeBytes, err = AppendYAMLSequence(appComposeBytes, "include", appIncludes)
 		if err != nil {
 			return nil, fmt.Errorf("docker-compose.yml: %w", err)
@@ -756,15 +592,27 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		localPatch["operator"] = opMap
 	}
 	if len(localPatch) > 0 {
-		var err error
 		localBytes, err = MergeYAMLNode(localBytes, localPatch)
 		if err != nil {
 			return nil, fmt.Errorf("plat5.local.yml: %w", err)
 		}
 	}
 
-	// Stage 5: In-memory validation of plat5.yml + services/*.yml, idp.yml,
-	// plat5.local.yml, and global secret hygiene across every non-.env.local file.
+	// Render .env.example and .env.local BEFORE validation & secret-leak scanning.
+	var newEnvExample, newEnvLocal []byte
+	if len(envEntries) > 0 {
+		gitignoreLines = append(gitignoreLines, config.DefaultEnvFile)
+		newEnvExample, err = mergeEnvFile(envExampleBytes, envEntries, false)
+		if err != nil {
+			return nil, fmt.Errorf(".env.example: %w", err)
+		}
+		newEnvLocal, err = mergeEnvFile(envLocalBytes, envEntries, true)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", config.DefaultEnvFile, err)
+		}
+	}
+
+	// Stage 5: In-memory validation of plat5.yml, idp.yml, plat5.local.yml, and secret hygiene.
 	if err := validateAssembledPlat5(plat5Bytes, serviceFiles); err != nil {
 		return nil, err
 	}
@@ -775,8 +623,24 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 	if err := validateLocalIDPFiles(parsedLocal, extraFiles); err != nil {
 		return nil, err
 	}
-	if !spec.NoAuth && !spec.NoOperatorAuth && (len(parsedLocal.Versions) > 0 || len(parsedLocal.Source) > 0) {
+	if len(parsedLocal.Versions) > 0 || len(parsedLocal.Source) > 0 {
 		envMap := buildInMemoryEnv(envLocalBytes, envEntries)
+		// When the user explicitly chose --idp none / --operator-idp none without
+		// installing an IdP plugin, provide synthetic IdP placeholders strictly so
+		// all other plat5.local.yml invariants (ports, origins, alloy-only, etc.)
+		// are still validated!
+		if spec.NoAuth && selected[plugin.SlotIdP] == "" && parsedLocal.IdPConfig == "" {
+			if envMap["AUTH_ISSUER"] == "" {
+				envMap["AUTH_ISSUER"] = "https://placeholder.invalid"
+				envMap["AUTH_ALLOWED_AUDIENCES"] = "placeholder"
+			}
+		}
+		if spec.NoOperatorAuth && selected[plugin.SlotOperatorIdP] == "" && parsedLocal.OperatorIdPConfig == "" {
+			if envMap["OPERATOR_AUTH_ISSUER"] == "" {
+				envMap["OPERATOR_AUTH_ISSUER"] = "https://placeholder.invalid"
+				envMap["OPERATOR_AUTH_AUDIENCES"] = "placeholder"
+			}
+		}
 		if _, err := config.ResolveWithEnv(parsedLocal, filepath.Join("/project", config.FileName), config.Overrides{}, envMap); err != nil {
 			return nil, fmt.Errorf("assembled plat5.local.yml invalid: %w", err)
 		}
@@ -800,6 +664,7 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 			"operator.yml":             operatorBytes,
 			"docker-compose.yml":       appComposeBytes,
 			"docker-compose.infra.yml": infraComposeBytes,
+			".env.example":             newEnvExample,
 		} {
 			if err := checkBytes(rel, data); err != nil {
 				return nil, err
@@ -817,7 +682,6 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		}
 	}
 
-	// Build final Plan ops.
 	plan := &Plan{
 		Next:         uniqStrings(nextHints),
 		Warnings:     uniqStrings(warnings),
@@ -869,7 +733,6 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		addRootOp("docker-compose.yml", appComposeBytes, prevApp, isAdd && len(existing.AppComposeYML) > 0, 0o644, "project apps compose")
 	}
 
-	// Plugin files (sorted deterministically).
 	extraPaths := make([]string, 0, len(extraFiles))
 	for rel := range extraFiles {
 		extraPaths = append(extraPaths, rel)
@@ -879,13 +742,9 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		plan.Ops = append(plan.Ops, extraFiles[rel])
 	}
 
-	// Hygiene: .env.example, .env.local (0600), .gitignore.
 	if len(envEntries) > 0 {
-		gitignoreLines = append(gitignoreLines, config.DefaultEnvFile)
-		exData := mergeEnvFile(envExampleBytes, envEntries, false)
-		locData := mergeEnvFile(envLocalBytes, envEntries, true)
-		addRootOp(".env.example", exData, prevEnvEx, isAdd && len(existing.EnvExample) > 0, 0o644, "env template")
-		addRootOp(config.DefaultEnvFile, locData, prevEnvLoc, isAdd && len(existing.EnvLocal) > 0, 0o600, "local secrets (0600)")
+		addRootOp(".env.example", newEnvExample, prevEnvEx, isAdd && len(existing.EnvExample) > 0, 0o644, "env template")
+		addRootOp(config.DefaultEnvFile, newEnvLocal, prevEnvLoc, isAdd && len(existing.EnvLocal) > 0, 0o600, "local secrets (0600)")
 	}
 	if len(gitignoreLines) > 0 {
 		giData := appendLines(gitignoreBytes, gitignoreLines)
@@ -895,446 +754,8 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 	return plan, nil
 }
 
-func validateAssembledPlat5(plat5Bytes []byte, serviceFiles map[string][]byte) error {
-	var top map[string]any
-	if err := yaml.Unmarshal(plat5Bytes, &top); err != nil {
-		return fmt.Errorf("assembled plat5.yml: %w", err)
-	}
-	svcs := map[string]any{}
-	for rel, raw := range serviceFiles {
-		var m map[string]any
-		if err := yaml.Unmarshal(raw, &m); err != nil {
-			return fmt.Errorf("assembled %s: %w", rel, err)
-		}
-		if len(m) != 1 {
-			return fmt.Errorf("assembled %s: must hold exactly one service", rel)
-		}
-		for name, body := range m {
-			if _, dup := svcs[name]; dup {
-				return fmt.Errorf("duplicate service %q across service files", name)
-			}
-			svcs[name] = body
-		}
-	}
-	if len(svcs) > 0 {
-		top["services"] = svcs
-	} else {
-		delete(top, "services")
-	}
-	_, errs, err := plat5cfg.ParseAndCheck(top)
-	if err != nil {
-		return err
-	}
-	if len(errs) > 0 {
-		msgs := make([]string, len(errs))
-		for i, e := range errs {
-			msgs[i] = e.Error()
-		}
-		return fmt.Errorf("assembled plat5.yml failed validation:\n  %s", strings.Join(msgs, "\n  "))
-	}
-	return nil
-}
-
-func baseLocalYML(spec Spec, hasOperator bool) []byte {
-	var b strings.Builder
-	fmt.Fprintf(&b, "# How plat5 start runs this project on your machine.\n")
-	fmt.Fprintf(&b, "project_id: %s\n", spec.ProjectID)
-	fmt.Fprintf(&b, "cli: \">=%s\"\n", config.SchemaVersion)
-	if len(spec.Versions) > 0 {
-		b.WriteString("versions:\n")
-		for _, k := range config.Sources {
-			if v := spec.Versions[k]; v != "" {
-				fmt.Fprintf(&b, "  %s: %s\n", k, v)
-			}
-		}
-	}
-	if len(spec.Sources) > 0 {
-		b.WriteString("source:\n")
-		for _, k := range config.Sources {
-			if v := spec.Sources[k]; v != "" {
-				fmt.Fprintf(&b, "  %s: %q\n", k, v)
-			}
-		}
-	}
-	b.WriteString("modules:\n")
-	fmt.Fprintf(&b, "  auth: %t\n", !spec.NoAuth)
-	fmt.Fprintf(&b, "  operator: %t\n", hasOperator)
-	obsMode := config.ObservabilityLocal
-	if spec.NoObservability {
-		obsMode = config.ObservabilityOff
-	}
-	fmt.Fprintf(&b, "observability:\n  mode: %s\n", obsMode)
-	return []byte(b.String())
-}
-
-func checkPluginCompatibility(plugins []*plugin.Plugin, hasOperator bool, existing *ExistingProject) error {
-	singleSlot := map[string]string{}
-	byID := map[string]*plugin.Plugin{}
-	var authorizerPlugin *plugin.Plugin
-	for _, p := range plugins {
-		byID[p.Manifest.Name] = p
-		if p.Manifest.Requires.Operator && !hasOperator {
-			return fmt.Errorf("%s requires the operator module to be enabled", p.Manifest.Name)
-		}
-		if p.Slot != plugin.SlotService && p.Slot != plugin.SlotCI && p.Slot != plugin.SlotDeploy {
-			if prev, exists := singleSlot[p.Slot]; exists {
-				return fmt.Errorf("slot %s cannot have both %s and %s", p.Slot, prev, p.Manifest.Name)
-			}
-			singleSlot[p.Slot] = p.Manifest.Name
-		}
-		if p.Slot == plugin.SlotAuthorizer {
-			authorizerPlugin = p
-		}
-	}
-	existingHasAuthorizer := false
-	if existing != nil && len(existing.Plat5YML) > 0 {
-		existingHasAuthorizer = hasExternalAuthorizer(existing.Plat5YML)
-	}
-	for _, p := range plugins {
-		req := strings.TrimSpace(p.Manifest.Requires.Authorizer)
-		reqStyle := strings.TrimSpace(p.Manifest.Requires.AuthorizerStyle)
-		if req != "" {
-			if existing == nil {
-				got := singleSlot[plugin.SlotAuthorizer]
-				if got == "" {
-					got = "plat5-rbac"
-				}
-				if got != req {
-					return fmt.Errorf("%s requires authorizer %q (pass --authorizer %s)", p.Manifest.Name, req, req)
-				}
-			} else if got := singleSlot[plugin.SlotAuthorizer]; got != "" {
-				if got != req {
-					return fmt.Errorf("%s requires authorizer %q (got %q)", p.Manifest.Name, req, got)
-				}
-			} else if req != "plat5-rbac" && !existingHasAuthorizer {
-				return fmt.Errorf("%s requires authorizer %q (run plat5 add %s first)", p.Manifest.Name, req, req)
-			} else if req == "plat5-rbac" && existingHasAuthorizer {
-				return fmt.Errorf("%s requires authorizer %q, but project uses an external authorizer", p.Manifest.Name, req)
-			}
-		}
-		if reqStyle != "" && reqStyle != "any" {
-			if existing == nil {
-				gotStyle := "rbac"
-				if authorizerPlugin != nil {
-					gotStyle = strings.TrimSpace(authorizerPlugin.Manifest.Capabilities.AuthorizerStyle)
-				}
-				if gotStyle != reqStyle {
-					return fmt.Errorf("%s requires authorizer style %q (got %q)", p.Manifest.Name, reqStyle, gotStyle)
-				}
-			} else if authorizerPlugin != nil {
-				gotStyle := strings.TrimSpace(authorizerPlugin.Manifest.Capabilities.AuthorizerStyle)
-				if gotStyle != reqStyle {
-					return fmt.Errorf("%s requires authorizer style %q (got %q)", p.Manifest.Name, reqStyle, gotStyle)
-				}
-			} else if !existingHasAuthorizer && reqStyle != "rbac" {
-				return fmt.Errorf("%s requires authorizer style %q (project uses built-in rbac)", p.Manifest.Name, reqStyle)
-			} else if existingHasAuthorizer && reqStyle == "rbac" {
-				return fmt.Errorf("%s requires authorizer style %q, but project uses an external authorizer", p.Manifest.Name, reqStyle)
-			}
-		}
-		for _, c := range p.Manifest.Conflicts {
-			if c.ID != "" {
-				if _, hit := byID[c.ID]; hit {
-					return fmt.Errorf("%s conflicts with %s", p.Manifest.Name, c.ID)
-				}
-			}
-			if c.Type != "" {
-				for _, other := range plugins {
-					if other == p {
-						continue
-					}
-					if other.Manifest.Type == c.Type && (c.AuthorizerStyle == "" || other.Manifest.Capabilities.AuthorizerStyle == c.AuthorizerStyle) {
-						return fmt.Errorf("%s conflicts with %s", p.Manifest.Name, other.Manifest.Name)
-					}
-				}
-			}
-		}
-	}
-	return nil
-}
-
-// seedDefaultAuthorizerRoles seeds role definitions (without permissions) and creator_role: admin
-// for a project switching from an authorizer without roles to one that declares
-// authorizer.roles_property (such as Cerbos).
-func seedDefaultAuthorizerRoles(plat5Bytes []byte) ([]byte, error) {
-	infos, allKinds, _ := buildKindInfos(plat5Bytes)
-	if len(allKinds) == 0 {
-		return nil, fmt.Errorf("plat5.yml has no kinds to bind roles at")
-	}
-	var rootKinds []string
-	for _, inf := range infos {
-		if inf.IsRoot {
-			rootKinds = append(rootKinds, inf.Name)
-		}
-	}
-	if len(rootKinds) == 0 {
-		rootKinds = allKinds[:1]
-	}
-	allAny := make([]any, len(allKinds))
-	for i, k := range allKinds {
-		allAny[i] = k
-	}
-	rootAny := make([]any, len(rootKinds))
-	for i, k := range rootKinds {
-		rootAny[i] = k
-	}
-	patch := map[string]any{
-		"roles": map[string]any{
-			"admin": map[string]any{
-				"bindable_at": allAny,
-			},
-			"member": map[string]any{
-				"bindable_at": rootAny,
-			},
-			"developer": map[string]any{
-				"includes":    []any{"member"},
-				"bindable_at": allAny,
-			},
-			"viewer": map[string]any{
-				"includes":    []any{"member"},
-				"bindable_at": allAny,
-			},
-		},
-		"creator_role": "admin",
-	}
-	return MergeYAMLNode(plat5Bytes, patch)
-}
-
-func isIntegrationSlot(slot string) bool {
-	switch slot {
-	case plugin.SlotAuthorizer, plugin.SlotIdP, plugin.SlotOperatorIdP, plugin.SlotOperatorAuthorizer, plugin.SlotObservability:
-		return true
-	default:
-		return false
-	}
-}
-
-func orderPlugins(in []*plugin.Plugin) []*plugin.Plugin {
-	rank := map[string]int{
-		plugin.SlotAuthorizer:         1,
-		plugin.SlotIdP:                2,
-		plugin.SlotOperatorIdP:        3,
-		plugin.SlotOperatorAuthorizer: 4,
-		plugin.SlotObservability:      5,
-		plugin.SlotService:            6,
-		plugin.SlotCustomerConsole:    7,
-		plugin.SlotOperatorConsole:    8,
-		plugin.SlotCI:                 9,
-		plugin.SlotDeploy:             10,
-	}
-	out := append([]*plugin.Plugin(nil), in...)
-	sort.SliceStable(out, func(i, j int) bool {
-		return rank[out[i].Slot] < rank[out[j].Slot]
-	})
-	return out
-}
-
-// TemplateContext is the typed context exposed to [[ ]] templates.
-type TemplateContext struct {
-	ProjectID           string
-	ServiceName         string
-	TargetDir           string
-	SecretBrand         string
-	PermissionSeparator string
-	Prompt              map[string]string
-	Slot                string
-	Selected            map[string]string
-	Services            []string
-	HasOperator         bool
-	HasCustomerConsole  bool
-	Kinds               []KindInfo
-	KindNames           []string
-	RootKind            KindInfo
-	HasAuthorizer       bool
-	ManagesRoles        bool
-}
-
-// Perm joins permission segments using the active PermissionSeparator.
-func (c *TemplateContext) Perm(parts ...string) string {
-	return strings.Join(parts, c.PermissionSeparator)
-}
-
-func templateContext(spec Spec, p *plugin.Plugin, permSep string, selected map[string]string, services []string, hasOperator, hasCustomerConsole bool, kinds []KindInfo, kindNames []string, rootKind KindInfo, hasAuthorizer, managesRoles bool) *TemplateContext {
-	return &TemplateContext{
-		ProjectID:           spec.ProjectID,
-		ServiceName:         p.ServiceName,
-		SecretBrand:         spec.SecretBrand,
-		PermissionSeparator: permSep,
-		Prompt:              map[string]string{},
-		Slot:                p.Slot,
-		Selected:            selected,
-		Services:            services,
-		HasOperator:         hasOperator,
-		HasCustomerConsole:  hasCustomerConsole,
-		Kinds:               kinds,
-		KindNames:           kindNames,
-		RootKind:            rootKind,
-		HasAuthorizer:       hasAuthorizer,
-		ManagesRoles:        managesRoles,
-	}
-}
-
-func resolvePrompts(p *plugin.Plugin, ctx *TemplateContext) (map[string]string, error) {
-	out := map[string]string{}
-	ctx.Prompt = out
-	for _, pr := range p.Manifest.Prompts {
-		if !plugin.EvalWhen(pr.When, out) {
-			out[pr.Key] = ""
-			continue
-		}
-		val := strings.TrimSpace(p.Prompts[pr.Key])
-		if val == "" && pr.Default != "" {
-			rendered, err := renderString(p.Manifest.Name+":prompt."+pr.Key, pr.Default, ctx)
-			if err != nil {
-				return nil, err
-			}
-			val = rendered
-		}
-		if val == "" && pr.IsRequired() {
-			return nil, fmt.Errorf("missing required prompt %s.%s (%s); pass --set %s.%s=<value>", p.Manifest.Name, pr.Key, pr.Title, p.Manifest.Name, pr.Key)
-		}
-		if err := plugin.ValidatePromptValue(pr.Validate, val); err != nil {
-			return nil, fmt.Errorf("prompt %s.%s: %w", p.Manifest.Name, pr.Key, err)
-		}
-		out[pr.Key] = val
-	}
-	return out, nil
-}
-
-// existingSharesCustomerSlot reports whether an existing project already has
-// the same compose-backed plugin installed in the corresponding customer-plane slot.
-func existingSharesCustomerSlot(existing *ExistingProject, p *plugin.Plugin, ctx *TemplateContext) bool {
-	if existing == nil {
-		return false
-	}
-	if p.Slot != plugin.SlotOperatorAuthorizer && p.Slot != plugin.SlotOperatorIdP {
-		return false
-	}
-	rawDef := p.Manifest.DefaultTarget()
-	if rawDef == "" {
-		return false
-	}
-	defTarget, err := renderString(p.Manifest.Name+":default_target", rawDef, ctx)
-	if err != nil {
-		return false
-	}
-	defTarget, err = validateRelPath(defTarget, true)
-	if err != nil {
-		return false
-	}
-
-	compFile := p.Manifest.Fragments.InfraCompose
-	if compFile == "" {
-		compFile = p.Manifest.Fragments.Compose
-	}
-	if compFile == "" {
-		return false
-	}
-	custComposeRel := joinRel(defTarget, compFile)
-
-	pluginSvcs := map[string]bool{}
-	if p.Dir != "" {
-		if raw, err := os.ReadFile(filepath.Join(p.Dir, filepath.FromSlash(compFile))); err == nil {
-			if p.IsRendered(compFile) {
-				if rendered, rerr := renderString(p.Manifest.Name+":"+compFile, string(raw), ctx); rerr == nil {
-					raw = []byte(rendered)
-				}
-			}
-			pluginSvcs = composeServiceNames(raw)
-		}
-	}
-
-	if existing.Dir != "" {
-		custComposePath := filepath.Join(existing.Dir, filepath.FromSlash(custComposeRel))
-		if data, err := os.ReadFile(custComposePath); err == nil {
-			existingSvcs := composeServiceNames(data)
-			if len(pluginSvcs) > 0 && len(existingSvcs) > 0 {
-				for svc := range pluginSvcs {
-					if existingSvcs[svc] {
-						return true
-					}
-				}
-				return false
-			}
-			if existingSvcs[p.Manifest.Name] {
-				return true
-			}
-		}
-	}
-
-	if yamlSequenceContainsPath(existing.InfraComposeYML, "include", custComposeRel) ||
-		yamlSequenceContainsPath(existing.AppComposeYML, "include", custComposeRel) {
-		if host := existingCustomerSlotHost(existing, p.Slot); host != "" {
-			if host == p.Manifest.Name || pluginSvcs[host] {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func composeServiceNames(data []byte) map[string]bool {
-	var doc struct {
-		Services map[string]any `yaml:"services"`
-	}
-	if err := yaml.Unmarshal(data, &doc); err != nil || len(doc.Services) == 0 {
-		return nil
-	}
-	out := make(map[string]bool, len(doc.Services))
-	for name := range doc.Services {
-		out[name] = true
-	}
-	return out
-}
-
-func yamlSequenceContainsPath(data []byte, key, want string) bool {
-	if len(data) == 0 {
-		return false
-	}
-	var top map[string]any
-	if err := yaml.Unmarshal(data, &top); err != nil {
-		return false
-	}
-	raw, ok := top[key].([]any)
-	if !ok {
-		return false
-	}
-	want = filepath.ToSlash(filepath.Clean(want))
-	for _, item := range raw {
-		if s, ok := item.(string); ok {
-			if filepath.ToSlash(filepath.Clean(s)) == want {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func existingCustomerSlotHost(existing *ExistingProject, opSlot string) string {
-	var rawURL string
-	switch opSlot {
-	case plugin.SlotOperatorAuthorizer:
-		env := buildInMemoryEnv(existing.EnvLocal, nil)
-		rawURL = env["AUTHORIZER_URL"]
-	case plugin.SlotOperatorIdP:
-		var f config.File
-		if yaml.Unmarshal(existing.LocalYML, &f) == nil && strings.TrimSpace(f.IdPConfig) != "" && existing.Dir != "" {
-			if idpCfg, err := plat5cfg.LoadIDPConfigFile(filepath.Join(existing.Dir, filepath.FromSlash(f.IdPConfig))); err == nil && len(idpCfg.Issuers) > 0 {
-				rawURL = idpCfg.Issuers[0].JWKSURI
-				if rawURL == "" {
-					rawURL = idpCfg.Issuers[0].Issuer
-				}
-			}
-		}
-	}
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return ""
-	}
-	return u.Hostname()
-}
-
 func collectPluginFiles(p *plugin.Plugin, targetDir string, ctx *TemplateContext, dst map[string]FileOp) error {
+	allowGH := plugin.AllowsDotGitHub(p.Manifest.Type)
 	return filepath.WalkDir(p.Dir, func(src string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -1348,6 +769,9 @@ func collectPluginFiles(p *plugin.Plugin, targetDir string, ctx *TemplateContext
 				return filepath.SkipDir
 			}
 			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("plugin contains symlink %q (symlinks are not permitted)", rel)
 		}
 		if d.IsDir() || !d.Type().IsRegular() {
 			return nil
@@ -1368,6 +792,9 @@ func collectPluginFiles(p *plugin.Plugin, targetDir string, ctx *TemplateContext
 			return err
 		}
 		outPath := joinRel(targetDir, rel)
+		if err := plugin.ValidateSafeRelPath("output file", outPath, allowGH, false); err != nil {
+			return err
+		}
 		if prev, collision := dst[outPath]; collision {
 			if bytes.Equal(prev.Data, data) {
 				return nil
@@ -1375,44 +802,15 @@ func collectPluginFiles(p *plugin.Plugin, targetDir string, ctx *TemplateContext
 			return fmt.Errorf("file collision at %s", outPath)
 		}
 		dst[outPath] = FileOp{
-			Kind:    OpCreate,
-			Path:    outPath,
-			Data:    data,
-			Mode:    info.Mode().Perm(),
-			Summary: "from " + p.Manifest.Name,
+			Kind:           OpCreate,
+			Path:           outPath,
+			Data:           data,
+			Mode:           fsutil.SafeFilePerm(info.Mode()),
+			Summary:        "from " + p.Manifest.Name,
+			AllowDotGitHub: allowGH,
 		}
 		return nil
 	})
-}
-
-func remapLocalIdPToOperator(patch map[string]any) map[string]any {
-	out := map[string]any{}
-	for k, v := range patch {
-		switch k {
-		case "modules":
-			if mods, ok := v.(map[string]any); ok {
-				if authOn, ok := mods["auth"].(bool); ok {
-					opBlock, _ := out["operator"].(map[string]any)
-					if opBlock == nil {
-						opBlock = map[string]any{}
-					}
-					opBlock["auth"] = authOn
-					out["operator"] = opBlock
-				}
-			}
-		case "idp_config":
-			out["operator_idp_config"] = v
-			opBlock, _ := out["operator"].(map[string]any)
-			if opBlock == nil {
-				opBlock = map[string]any{}
-			}
-			opBlock["auth"] = false
-			out["operator"] = opBlock
-		default:
-			out[k] = v
-		}
-	}
-	return out
 }
 
 func assertNoSecrets(p *plugin.Plugin, promptVals map[string]string, patch map[string]any) error {
@@ -1435,139 +833,6 @@ func assertNoSecrets(p *plugin.Plugin, promptVals map[string]string, patch map[s
 		}
 	}
 	return nil
-}
-
-func renderString(name, src string, ctx *TemplateContext) (string, error) {
-	if !strings.Contains(src, "[[") {
-		return src, nil
-	}
-	funcs := template.FuncMap{
-		"lower":      strings.ToLower,
-		"upper":      strings.ToUpper,
-		"trimSuffix": strings.TrimSuffix,
-		"trimPrefix": strings.TrimPrefix,
-		"join":       strings.Join,
-		"perm":       ctx.Perm,
-		"base64":     func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) },
-	}
-	t, err := template.New(name).Delims("[[", "]]").Funcs(funcs).Option("missingkey=zero").Parse(src)
-	if err != nil {
-		return "", fmt.Errorf("template %s: %w", name, err)
-	}
-	var buf bytes.Buffer
-	if err := t.Execute(&buf, ctx); err != nil {
-		return "", fmt.Errorf("template %s: %w", name, err)
-	}
-	return buf.String(), nil
-}
-
-func renderAny(name string, v any, ctx *TemplateContext) (any, error) {
-	switch t := v.(type) {
-	case string:
-		return renderString(name, t, ctx)
-	case map[string]any:
-		out := make(map[string]any, len(t))
-		for k, val := range t {
-			rk, err := renderString(name+".key", k, ctx)
-			if err != nil {
-				return nil, err
-			}
-			if strings.Contains(k, "[[") && strings.TrimSpace(rk) == "" {
-				continue
-			}
-			rv, err := renderAny(name+"."+rk, val, ctx)
-			if err != nil {
-				return nil, err
-			}
-			out[rk] = rv
-		}
-		return out, nil
-	case []any:
-		out := make([]any, len(t))
-		for i, item := range t {
-			rv, err := renderAny(name, item, ctx)
-			if err != nil {
-				return nil, err
-			}
-			out[i] = rv
-		}
-		return out, nil
-	default:
-		return v, nil
-	}
-}
-
-func mergeEnvFile(existing []byte, entries []plugin.EnvEntry, includeValues bool) []byte {
-	byName := map[string]plugin.EnvEntry{}
-	var order []string
-	for _, e := range entries {
-		if _, seen := byName[e.Name]; !seen {
-			order = append(order, e.Name)
-		}
-		byName[e.Name] = e
-	}
-	formatEntry := func(e plugin.EnvEntry) string {
-		if includeValues {
-			return fmt.Sprintf("%s=%s", e.Name, e.Value)
-		}
-		if !e.Secret && e.Value != "" {
-			return fmt.Sprintf("%s=%s", e.Name, e.Value)
-		}
-		return fmt.Sprintf("%s=", e.Name)
-	}
-
-	var b strings.Builder
-	updated := map[string]bool{}
-	if len(existing) > 0 {
-		lines := strings.Split(strings.TrimSuffix(string(existing), "\n"), "\n")
-		for _, raw := range lines {
-			trimmed := strings.TrimSpace(raw)
-			if k, _, ok := strings.Cut(trimmed, "="); ok && !strings.HasPrefix(trimmed, "#") {
-				key := strings.TrimSpace(strings.TrimPrefix(k, "export "))
-				if e, match := byName[key]; match {
-					b.WriteString(formatEntry(e) + "\n")
-					updated[key] = true
-					continue
-				}
-			}
-			b.WriteString(raw + "\n")
-		}
-	}
-	for _, name := range order {
-		if updated[name] {
-			continue
-		}
-		e := byName[name]
-		if e.Comment != "" {
-			fmt.Fprintf(&b, "# %s\n", e.Comment)
-		}
-		b.WriteString(formatEntry(e) + "\n")
-	}
-	return []byte(b.String())
-}
-
-func appendLines(existing []byte, lines []string) []byte {
-	var b strings.Builder
-	have := map[string]bool{}
-	if len(existing) > 0 {
-		text := string(existing)
-		b.WriteString(text)
-		if !strings.HasSuffix(text, "\n") {
-			b.WriteByte('\n')
-		}
-		for _, l := range strings.Split(text, "\n") {
-			have[strings.TrimSpace(l)] = true
-		}
-	}
-	for _, l := range lines {
-		l = strings.TrimSpace(l)
-		if l == "" || have[l] {
-			continue
-		}
-		have[l] = true
-		b.WriteString(l + "\n")
-	}
-	return []byte(b.String())
 }
 
 func joinRel(base, rel string) string {
@@ -1596,43 +861,6 @@ func validateRelPath(raw string, allowDot bool) (string, error) {
 	return clean, nil
 }
 
-func isWithinDir(root, target string) bool {
-	rel, err := filepath.Rel(root, target)
-	if err != nil {
-		return false
-	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-func resolveAuthorizerSeparator(p *plugin.Plugin) (string, error) {
-	raw := strings.TrimSpace(p.Manifest.Capabilities.PermissionSeparator)
-	if raw == "" {
-		return "", nil
-	}
-	if strings.Contains(raw, "[[") {
-		prompts := map[string]string{}
-		for _, pr := range p.Manifest.Prompts {
-			v := strings.TrimSpace(p.Prompts[pr.Key])
-			if v == "" && pr.Default != "" && !strings.Contains(pr.Default, "[[") {
-				v = strings.TrimSpace(pr.Default)
-			}
-			prompts[pr.Key] = v
-		}
-		rendered, err := renderString(p.Manifest.Name+":capabilities.permission_separator", raw, &TemplateContext{Prompt: prompts})
-		if err != nil {
-			return "", err
-		}
-		raw = strings.TrimSpace(rendered)
-	}
-	if raw == "" {
-		return "", nil
-	}
-	if err := config.ValidatePermissionSeparator(raw); err != nil {
-		return "", err
-	}
-	return raw, nil
-}
-
 func parseServices(serviceFiles map[string][]byte) (map[string]any, error) {
 	parsed := map[string]any{}
 	for rel, raw := range serviceFiles {
@@ -1648,35 +876,6 @@ func parseServices(serviceFiles map[string][]byte) (map[string]any, error) {
 		}
 	}
 	return parsed, nil
-}
-
-func buildInMemoryEnv(existing []byte, entries []plugin.EnvEntry) map[string]string {
-	out := map[string]string{}
-	for _, line := range strings.Split(string(existing), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		line = strings.TrimPrefix(line, "export ")
-		k, v, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		k = strings.TrimSpace(k)
-		v = strings.TrimSpace(v)
-		if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
-			v = v[1 : len(v)-1]
-		}
-		if k != "" {
-			out[k] = v
-		}
-	}
-	for _, e := range entries {
-		if _, exists := out[e.Name]; !exists {
-			out[e.Name] = e.Value
-		}
-	}
-	return out
 }
 
 func contains(list []string, s string) bool {

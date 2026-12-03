@@ -4,9 +4,8 @@ package plugin
 import (
 	"bytes"
 	"fmt"
-	"net/mail"
-	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -65,9 +64,11 @@ func IsValidRegistryType(typ string) bool { return validTypes[typ] || typ == Typ
 // IsValidEnvName reports whether name is a valid environment variable identifier.
 func IsValidEnvName(name string) bool { return envVarRE.MatchString(name) }
 
-var nameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
-var promptKeyRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
-var envVarRE = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,127}$`)
+var (
+	nameRE      = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
+	promptKeyRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+	envVarRE    = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,127}$`)
+)
 
 // Manifest is a plugin's plat5.plugin.yml.
 type Manifest struct {
@@ -239,15 +240,14 @@ func LoadDir(dir string) (*Plugin, error) {
 			return nil, err
 		}
 	}
-	p := &Plugin{
+	return &Plugin{
 		Dir:         dir,
 		Manifest:    m,
 		Origin:      dir,
 		Slot:        DefaultSlot(m.Type),
 		ServiceName: m.DefaultServiceName(),
 		Prompts:     map[string]string{},
-	}
-	return p, nil
+	}, nil
 }
 
 // ParseManifest decodes and validates plat5.plugin.yml strictly.
@@ -262,61 +262,6 @@ func ParseManifest(data []byte) (Manifest, error) {
 		return Manifest{}, err
 	}
 	return m, nil
-}
-
-// Validate checks manifest invariants.
-func (m Manifest) Validate() error {
-	if m.Schema != 1 {
-		return fmt.Errorf("schema must be 1 (got %d)", m.Schema)
-	}
-	if !nameRE.MatchString(m.Name) {
-		return fmt.Errorf("name %q: must match [a-z][a-z0-9-]* (max 64)", m.Name)
-	}
-	if !validTypes[m.Type] {
-		return fmt.Errorf("type %q: unknown plugin type", m.Type)
-	}
-	if strings.TrimSpace(m.Description) == "" {
-		return fmt.Errorf("description is required")
-	}
-	if m.ServiceName != "" && !nameRE.MatchString(m.ServiceName) {
-		return fmt.Errorf("service_name %q: must match [a-z][a-z0-9-]* (max 64)", m.ServiceName)
-	}
-	if m.Capabilities.PermissionSeparator != "" && !strings.Contains(m.Capabilities.PermissionSeparator, "[[") {
-		switch m.Capabilities.PermissionSeparator {
-		case ":", "_", ".", "-":
-		default:
-			return fmt.Errorf("capabilities.permission_separator %q: want :, _, ., or -", m.Capabilities.PermissionSeparator)
-		}
-	}
-	if m.Type == TypeCustomerConsole || m.Type == TypeOperatorConsole {
-		if m.Fragments.Compose == "" || m.App.Web == "" {
-			return fmt.Errorf("%s requires fragments.compose and app.web", m.Type)
-		}
-	}
-	seenKeys := map[string]bool{}
-	for _, p := range m.Prompts {
-		if !promptKeyRE.MatchString(p.Key) {
-			return fmt.Errorf("prompts.%q: invalid key", p.Key)
-		}
-		if seenKeys[p.Key] {
-			return fmt.Errorf("prompts.%q: duplicate key", p.Key)
-		}
-		seenKeys[p.Key] = true
-		switch p.Type {
-		case "input", "secret", "select", "confirm":
-		default:
-			return fmt.Errorf("prompts.%s: unknown type %q", p.Key, p.Type)
-		}
-		if p.Type == "select" && len(p.Options) == 0 {
-			return fmt.Errorf("prompts.%s: select prompt requires options", p.Key)
-		}
-	}
-	for _, e := range m.Fragments.Env {
-		if !strings.Contains(e.Name, "[[") && !envVarRE.MatchString(e.Name) {
-			return fmt.Errorf("fragments.env: invalid env name %q", e.Name)
-		}
-	}
-	return nil
 }
 
 // DefaultServiceName returns service_name if set, else name.
@@ -353,9 +298,7 @@ func (m Manifest) DefaultTarget() string {
 	}
 }
 
-// TargetDir returns the slot-scoped destination directory for this plugin instance,
-// avoiding collisions when operator-idp or operator-authorizer runs alongside a
-// customer-plane plugin of the same type.
+// TargetDir returns the slot-scoped destination directory for this plugin instance.
 func (p *Plugin) TargetDir() string {
 	t := p.Manifest.DefaultTarget()
 	switch p.Slot {
@@ -409,30 +352,48 @@ func AllowsSlot(typ, slot string) bool {
 	return false
 }
 
+// AllowsDotGitHub reports whether a plugin type may write under .github/.
+func AllowsDotGitHub(typ string) bool {
+	return typ == TypeCI || typ == TypeDeploy
+}
+
 // Noise and metadata never copied from a plugin directory.
 var noise = []string{".git", "node_modules", "dist", ".env", ".env.local", "*.local", ".DS_Store", "*.log"}
 var rootMeta = []string{ManifestName, "plat5.yml", "plat5.local.yml", "services", "data/*.db", "data/*.db-*"}
 
 // IsExcluded reports whether a plugin-relative path should be skipped when copying files.
+// Uses POSIX path.Match against slash-normalized paths, unconditionally bans .git,
+// and bans .github for non-CI/deploy plugins (C4-4).
 func (p *Plugin) IsExcluded(rel string) bool {
-	rel = filepath.ToSlash(filepath.Clean(rel))
-	base := filepath.Base(rel)
-	for _, pat := range noise {
-		if ok, _ := filepath.Match(pat, base); ok {
+	norm := path.Clean(filepath.ToSlash(rel))
+	if norm == "." || norm == "" {
+		return false
+	}
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == ".git" {
+			return true
+		}
+		if seg == ".github" && !AllowsDotGitHub(p.Manifest.Type) {
 			return true
 		}
 	}
-	// Preserve .github for CI / deploy plugins targeting project root.
-	if rel == ".github" && p.Manifest.Type != TypeCI && p.Manifest.Type != TypeDeploy {
-		return true
+	base := path.Base(norm)
+	for _, pat := range noise {
+		if ok, _ := path.Match(pat, base); ok {
+			return true
+		}
 	}
 	for _, pat := range rootMeta {
-		if ok, _ := filepath.Match(filepath.ToSlash(filepath.Clean(pat)), rel); ok {
+		if ok, _ := path.Match(path.Clean(pat), norm); ok {
 			return true
 		}
 	}
 	for _, pat := range p.Manifest.Exclude {
-		if ok, _ := filepath.Match(filepath.ToSlash(filepath.Clean(pat)), rel); ok {
+		cleanPat := path.Clean(filepath.ToSlash(pat))
+		if ok, _ := path.Match(cleanPat, norm); ok {
+			return true
+		}
+		if ok, _ := path.Match(cleanPat, base); ok && !strings.Contains(cleanPat, "/") {
 			return true
 		}
 	}
@@ -441,105 +402,11 @@ func (p *Plugin) IsExcluded(rel string) bool {
 
 // IsRendered reports whether rel is listed in manifest.Render.
 func (p *Plugin) IsRendered(rel string) bool {
-	rel = filepath.ToSlash(filepath.Clean(rel))
+	norm := path.Clean(filepath.ToSlash(rel))
 	for _, r := range p.Manifest.Render {
-		if filepath.ToSlash(filepath.Clean(r)) == rel {
+		if path.Clean(filepath.ToSlash(r)) == norm {
 			return true
 		}
 	}
 	return false
-}
-
-var (
-	hostnameRE = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$`)
-	slugRE     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
-)
-
-// ValidatePromptValue checks val against a declarative prompt validate rule
-// (nonempty, url, http_url, hostname, origin, slug, email). Empty values are
-// allowed unless rule == "nonempty" (requiredness is enforced separately).
-func ValidatePromptValue(rule, val string) error {
-	rule = strings.TrimSpace(rule)
-	val = strings.TrimSpace(val)
-	if rule == "" {
-		return nil
-	}
-	if val == "" {
-		if rule == "nonempty" {
-			return fmt.Errorf("value is required")
-		}
-		return nil
-	}
-	switch rule {
-	case "nonempty":
-		return nil
-	case "url":
-		u, err := url.Parse(val)
-		if err != nil || u.Scheme == "" || u.Host == "" {
-			return fmt.Errorf("must be a valid URL (got %q)", val)
-		}
-		return nil
-	case "http_url":
-		u, err := url.Parse(val)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return fmt.Errorf("must be an http:// or https:// URL (got %q)", val)
-		}
-		return nil
-	case "origin":
-		u, err := url.Parse(val)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-			return fmt.Errorf("must be an origin like https://app.example.com (got %q)", val)
-		}
-		return nil
-	case "hostname":
-		if strings.Contains(val, "://") || strings.Contains(val, "/") || !hostnameRE.MatchString(val) {
-			return fmt.Errorf("must be a valid hostname without scheme or path (got %q)", val)
-		}
-		return nil
-	case "slug":
-		if !slugRE.MatchString(val) {
-			return fmt.Errorf("must be lowercase letters, digits, and hyphens (got %q)", val)
-		}
-		return nil
-	case "email":
-		addr, err := mail.ParseAddress(val)
-		if err != nil || addr.Address != val {
-			return fmt.Errorf("must be a valid email address (got %q)", val)
-		}
-		return nil
-	default:
-		return nil
-	}
-}
-
-// EvalWhen evaluates a prompt's declarative `when:` condition against previously
-// collected prompt values. Supports:
-//   - "" (empty) → true
-//   - "key == value" / "key != value" (with optional quotes around value)
-//   - "!key" → true when values[key] is empty or "false"
-//   - "key" → true when values[key] is non-empty and not "false"
-func EvalWhen(expr string, values map[string]string) bool {
-	expr = strings.TrimSpace(expr)
-	if expr == "" {
-		return true
-	}
-	unquote := func(s string) string {
-		s = strings.TrimSpace(s)
-		if len(s) >= 2 && ((s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'')) {
-			return s[1 : len(s)-1]
-		}
-		return s
-	}
-	if k, rhs, ok := strings.Cut(expr, "!="); ok {
-		return strings.TrimSpace(values[strings.TrimSpace(k)]) != unquote(rhs)
-	}
-	if k, rhs, ok := strings.Cut(expr, "=="); ok {
-		return strings.TrimSpace(values[strings.TrimSpace(k)]) == unquote(rhs)
-	}
-	if strings.HasPrefix(expr, "!") {
-		v := strings.TrimSpace(values[strings.TrimSpace(expr[1:])])
-		return v == "" || strings.EqualFold(v, "false")
-	}
-	v := strings.TrimSpace(values[expr])
-	return v != "" && !strings.EqualFold(v, "false")
 }

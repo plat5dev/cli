@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 
@@ -10,14 +11,21 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var stopCmd = &cobra.Command{
-	Use:   "stop",
-	Short: "Stop the local stack and your app. Data is kept",
-	Args:  cobra.NoArgs,
-	RunE:  runStop,
+func newStopCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "stop",
+		Short: "Stop the local stack and your app. Data is kept",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runStop(cmd.Context())
+		},
+	}
 }
 
-func runStop(cmd *cobra.Command, args []string) error {
+func runStop(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	cfg, err := loadConfig()
 	if err != nil {
 		return err
@@ -40,6 +48,7 @@ func runStop(cmd *cobra.Command, args []string) error {
 	if appFile != "" {
 		if _, err := os.Stat(appFile); err == nil {
 			app := stk.AppRunnerFor(appFile)
+			app.Context = ctx
 			fmt.Println("Stopping your app…")
 			if err := app.Down(); err != nil {
 				fmt.Println("warning:", err)
@@ -50,6 +59,7 @@ func runStop(cmd *cobra.Command, args []string) error {
 	if infraFile != "" {
 		if _, err := os.Stat(infraFile); err == nil {
 			infra := stk.InfraRunnerFor(infraFile)
+			infra.Context = ctx
 			fmt.Println("Stopping project infra…")
 			if err := infra.Down(); err != nil {
 				fmt.Println("warning:", err)
@@ -60,11 +70,11 @@ func runStop(cmd *cobra.Command, args []string) error {
 		fmt.Printf("%s is not running.\n", cfg.ProjectID)
 		return nil
 	}
-	if err := stk.Prepare(); err != nil {
-		return err
-	}
+	// Never call stk.Prepare() during teardown: use ReadOnlyRunner so override.yml isn't mutated.
+	r := stk.ReadOnlyRunner()
+	r.Context = ctx
 	fmt.Println("Stopping Plat5…")
-	if err := stk.Runner().Down(); err != nil {
+	if err := r.Down(); err != nil {
 		return err
 	}
 	st.AppCompose = ""

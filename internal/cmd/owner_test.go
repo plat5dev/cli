@@ -44,14 +44,16 @@ Give this project its own id in ` + filepath.Join(b, "plat5.local.yml") + `:
   project_id: b-work`
 
 	t.Chdir(b)
-	resetYes = true
-	defer func() { resetYes = false }()
 	for name, run := range map[string]func() error{
-		"start":  func() error { return runStart(startCmd, nil) },
-		"stop":   func() error { return runStop(stopCmd, nil) },
-		"reset":  func() error { return runReset(resetCmd, nil) },
-		"logs":   func() error { return runLogs(logsCmd, nil) },
-		"status": func() error { return runStatus(statusCmd, nil) },
+		"start": func() error { return newStartCmd().Execute() },
+		"stop":  func() error { return newStopCmd().Execute() },
+		"reset": func() error {
+			c := newResetCmd()
+			c.SetArgs([]string{"-y"})
+			return c.Execute()
+		},
+		"logs":   func() error { return newLogsCmd().Execute() },
+		"status": func() error { return newStatusCmd().Execute() },
 	} {
 		if err := run(); err == nil || err.Error() != want {
 			t.Errorf("%s from %s:\n got %v\nwant %s", name, b, err, want)

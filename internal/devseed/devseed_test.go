@@ -125,14 +125,17 @@ func TestEnsureSeedsOnce(t *testing.T) {
 		t.Fatalf("requests %v", f.requests)
 	}
 
-	// A second start reuses the state while the key works.
+	// A second start reuses the working key while still ensuring every configured root exists.
 	f.requests = nil
 	again, err := Ensure(c, dev)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again != dev || strings.Join(f.requests, ",") != "GET /user" {
-		t.Fatalf("reused: %v, requests %v", again == dev, f.requests)
+	if again.Key != dev.Key || len(again.Nodes) != 1 || again.Nodes[0].ID != dev.Nodes[0].ID {
+		t.Fatalf("expected key and root reuse, got %+v", again)
+	}
+	if strings.Join(f.requests, ",") != "GET /user,GET /user/nodes" {
+		t.Fatalf("requests %v, want [GET /user GET /user/nodes]", f.requests)
 	}
 }
 

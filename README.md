@@ -27,9 +27,9 @@ my-app/
 
 Every generated service, console, policy, and workflow belongs to your project, not a runtime dependency. Official integrations, starter templates, and standalone examples live in [`plat5dev/registry`](https://github.com/plat5dev/registry) and [`plat5dev/templates`](https://github.com/plat5dev/templates) (`go-fiber-service`, `bun-effect-service`, `node-fastify-service`, `solid-customer-console`, `solid-operator-console`; examples: `tasks-saas`, `topaz-documents`, `enterprise-sso`), and entries can also be resolved from `owner/repo//subdir@ref`, git URLs, `.tar.gz` URLs, or local directories ([Plugins](#plugins)).
 
-`plat5 init my-app -y` (no flags) writes Plat5 alone: `plat5.yml` with the default `organization → project` hierarchy, roles (`admin`, `member`, `developer`, `viewer`), and declarative `identity: true` / `audit: true` exposure, plus `plat5.local.yml` and `operator.yml`. Built-in `identity` and `audit` routes are expanded natively by `control-plane` (and validated offline via `plat5/pkg/config`) — there are no generated `services/identity.yml` or `services/audit.yml` files to maintain. Edit `plat5.yml` anytime to reshape your hierarchy, add integrations or starter templates with `plat5 add`, or add your own service file in `services/`, list it in `plat5.yml`'s `services`, and include it in `docker-compose.yml`. A service file's routes sit in a kind's scope, relative to its node (`/orgs/{organization}/…`), in the `user` scope for the user's own data, such as `/user/notification-settings` (the service gets `X-Plat5-User-Id`), or in `public` ([plat5 `docs/reference/config/services.md`](https://github.com/plat5dev/plat5/blob/master/docs/reference/config/services.md)).
+`plat5 init my-app -y` (no flags) writes Plat5 alone: `plat5.yml` with the default `organization → project` hierarchy, roles (`admin`, `member`, `developer`, `viewer`), and declarative `identity: true` / `audit: true` exposure, plus `plat5.local.yml` and portable `operator.yml` (`services: {}`). Built-in `identity` and `audit` routes are expanded natively by `control-plane` (and validated/listed offline via `plat5/pkg/config`) — there are no generated `services/identity.yml` or `services/audit.yml` files to maintain. Edit `plat5.yml` anytime to reshape your hierarchy, add integrations or starter templates with `plat5 add`, or add your own service file in `services/`, list it in `plat5.yml`'s `services`, and include it in `docker-compose.yml`. A service file's routes sit in a kind's scope, relative to its node (`/orgs/{organization}/…`), in the `user` scope for the user's own data, such as `/user/notification-settings` (the service gets `X-Plat5-User-Id`), or in `public` ([plat5 `plat5.yml` reference](https://github.com/plat5dev/plat5/blob/master/docs/reference/config/plat5-yml.md)).
 
-Self-hosting a deployment is compose, not this CLI: [plat5 `docs/guides/deploy.md`](https://github.com/plat5dev/plat5/blob/master/docs/guides/deploy.md).
+New to Plat5? Start with [plat5 quickstart](https://github.com/plat5dev/plat5/blob/master/docs/quickstart.md). Self-hosting a deployment is compose, not this CLI: [plat5 deploy](https://github.com/plat5dev/plat5/blob/master/docs/guides/deploy.md).
 
 ## Install
 
@@ -101,130 +101,61 @@ Local Auth runs in dev mode: `POST /dev/token` mints a token for any email, and 
 
 | Command | |
 |---------|--|
-| `plat5 init [dir] [flags]` | Create a Plat5 project. Without selection flags, launches the interactive wizard; `-y` uses the built-in `organization → project` starting config. Flags: `--example` (copy a standalone example such as `tasks-saas`, `topaz-documents`, `enterprise-sso`), `--service` (repeatable, optional `:name`), `--idp`, `--authorizer`, `--operator`, `--operator-idp`, `--operator-authorizer`, `--customer-console`, `--operator-console`, `--observability`, `--ci`, `--deploy`, `--set`, `--dry-run`. Pass `none` to disable any optional layer (e.g. `--idp none`, `--operator none`, `--observability none`). `--project-id <id>` sets the project id ([State](#state)); `--sources <dir>` resolves sibling checkouts ([contributors](#contributors-run-checkouts)) |
-| `plat5 add <plugin> [flags]` | Add a service, IdP, authorizer, console, observability, CI, or deploy plugin to an existing project (`--slot`, `--as <name>`, `--set`, `--dry-run`, `-y`) |
+| `plat5 init [dir] [flags]` | Create a Plat5 project. Without selection flags, launches the interactive wizard; `-y` uses the built-in `organization → project` starting config. Flags: `--example` (`tasks-saas`, `topaz-documents`, `enterprise-sso`), `--service <ref>[:alias]` (repeatable), `--idp`, `--authorizer`, `--operator`, `--operator-idp`, `--operator-authorizer`, `--customer-console`, `--operator-console`, `--observability`, `--ci`, `--deploy`, `--set`, `--set-env`, `--set-file`, `--verify` / `--no-verify`, `--dry-run`. Pass `none` to disable any optional layer. `--project-id <id>` sets the project id ([State](#state)); `--sources <dir>` resolves sibling checkouts ([contributors](#contributors-run-checkouts)) |
+| `plat5 add <plugin>[:alias] [flags]` | Add or switch a service, IdP, authorizer, console, observability, CI, or deploy plugin in an existing project (`--slot`, `--as <name>` or inline `:alias` for services, `--set`, `--set-env`, `--set-file`, `--verify` / `--no-verify`, `--dry-run`, `-y`) |
 | `plat5 registry <list\|add\|remove\|update\|search\|validate>` | Manage plugin registries and validate a local registry directory |
 | `plat5 start [-x target,…] [-v]` | Run the stack, project infra, and your apps; apply `plat5.yml`; seed the dev user; print the summary |
 | `plat5 status` | The summary again, and container health |
 | `plat5 stop` | Stop everything. Data (volumes) is kept |
 | `plat5 reset [-y]` | Stop everything and delete the project's volumes: Plat5's and the operator's databases, your apps' volumes, Grafana's data. The next `start` seeds a fresh dev user. Asks first unless `-y` |
 | `plat5 logs [service…]` | Container logs. Follows on a terminal; piped, prints and exits. `--app` for your apps, `--infra` for project infra; `-f` / `-f=false` to choose |
-| `plat5 doctor` | Check Docker, `plat5.local.yml`, `plat5.yml`, `operator.yml`, and ports, the operator console's included (naming the Plat5 project that holds a busy one) |
+| `plat5 doctor` | Check Docker, `plat5.local.yml`, `plat5.yml`, `operator.yml`, `.env.local` hygiene, and ports (naming the Plat5 project that holds a busy one) |
 | `plat5 validate [-f file …] [plat5.yml]` | Check a deployment's config against the schema and semantic rules offline (`--auth-config <file>` validates `AUTH_CONFIG_FILE`; `--idp-config <file>` validates `IDP_CONFIG_FILE`) |
-| `plat5 plan [-f file …] [plat5.yml] [-out plan.json] [--detailed-exitcode]` | Dry run: the diff applying it would make |
-| `plat5 apply [-f file …] [plat5.yml \| plan.json] [--auto-approve] [--reason <text>] [--ref <ref>]` | Plan, confirm, apply, or apply a saved plan (attaching optional `X-Plat5-Change-Reason` / `X-Plat5-Change-Ref`, with `--ref` auto-filled from `GITHUB_SHA`/`CI_COMMIT_SHA`); then wait up to 10s for gateway and identity replicas to load it, and exit 1 if one refused it |
+| `plat5 routes list [-f file …] [plat5.yml] [--live]` | Every service's expanded routes, built-in `identity` and `audit` included: method, public path, scope, upstream, permissions. Runs **offline by default** via `plat5/pkg/config`; pass `--live` to dry-run against a running control plane |
+| `plat5 plan [-f file …] [plat5.yml] [-out plan.json] [--detailed-exitcode]` | Dry run against the control plane. `-out` saves a typed `plat5-plan/v1` plan file (refused if blocked); `--detailed-exitcode` exits `0` (no changes), `2` (changes), or `1` (error) |
+| `plat5 apply [-f file …] [plat5.yml \| plan.json] [--auto-approve] [--reason <text>] [--ref <ref>]` | Plan, confirm, and apply, or apply a saved `plat5-plan/v1` plan file (detected by content, applied with no prompt against its saved revision precondition). Attaches optional `X-Plat5-Change-Reason` / `X-Plat5-Change-Ref` (`--ref` auto-filled from `GITHUB_SHA`/`CI_COMMIT_SHA`), waits up to 10s for gateway and identity replicas, and exits 1 if any refused |
 | `plat5 login [--issuer <name>] [--device-code] [--no-browser]` | Sign in to an OIDC-enabled control plane (RFC 8252 PKCE or RFC 8628 Device Flow) and cache tokens in `$XDG_STATE_HOME/plat5/credentials.json` (`0600`) |
 | `plat5 logout [--all]` | Remove cached control-plane login credentials |
 | `plat5 whoami` | Show the verified control-plane identity and `read` / `apply` access level (`GET /auth/whoami`) |
-| `plat5 routes list [-f file …] [plat5.yml]` | Every service's expanded routes, built-in `identity` and `audit` included: method, public path, scope, upstream, permissions |
 | `plat5 config pull [--revision n] [dir]` | Write an applied revision as `plat5.yml` and `services/<service>.yml` |
 | `plat5 version` / `--version` | The CLI version, and the image versions `plat5.local.yml` pins |
 
-`validate`, `plan`, `apply`, `routes list`, `config pull`, `login`, `logout`, and `whoami` work against a control plane. `validate` is offline (using the shared `plat5/pkg/config` engine); the others talk to the local control plane (from `plat5.local.yml` when present, else `http://localhost:5402` and `dev-admin-token`) unless `--control-plane-url` / `PLAT5_CONTROL_PLANE_URL` points elsewhere.
+`validate` and `routes list` (without `--live`) run offline using `plat5/pkg/config`. `plan`, `apply`, `routes list --live`, `config pull`, `login`, `logout`, and `whoami` talk to the control plane (`--control-plane-url` / `PLAT5_CONTROL_PLANE_URL`, else `plat5.local.yml`, else `http://localhost:5402`). Mutating `plat5 apply` is CWD-explicit (never walks up to a parent `plat5.yml`).
 
-Control-plane credentials resolve in order:
+Control-plane credentials resolve in order (remote non-loopback control planes fail closed if none is present):
 1. `--token` / `PLAT5_TOKEN`
 2. `--token-file` / `PLAT5_TOKEN_FILE` (e.g., Kubernetes projected ServiceAccount JWT)
 3. `--token-cmd` / `PLAT5_TOKEN_CMD` (external credential helper printing a token to stdout)
 4. Cached `plat5 login` OIDC session for the target URL (auto-refreshed via `refresh_token`)
 5. Native CI OIDC: GitHub Actions (`ACTIONS_ID_TOKEN_REQUEST_URL` + `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, audience from `--oidc-audience` / `PLAT5_OIDC_AUDIENCE` / control-plane URL) or GitLab CI (`PLAT5_OIDC_TOKEN`)
-6. Local `plat5.local.yml` `admin_token` / `dev-admin-token`
+6. Loopback URLs only: local `plat5.local.yml` `admin_token` / `dev-admin-token`
 
 Pass `-f` / `--file` multiple times to layer environment overlays over a base `plat5.yml` (cannot be combined with a positional file argument):
 
 ```bash
-plat5 validate -f plat5.yml -f plat5.prod.yml
-plat5 plan     -f plat5.yml -f plat5.prod.yml
-plat5 apply    -f plat5.yml -f plat5.prod.yml
+plat5 validate    -f plat5.yml -f plat5.prod.yml
+plat5 routes list -f plat5.yml -f plat5.prod.yml
+plat5 plan        -f plat5.yml -f plat5.prod.yml -out plan.json
+plat5 apply       plan.json
 ```
 
 Overlays merge left-to-right with RFC 7396 merge-patch semantics: maps merge recursively, scalars and lists (such as `reserved_slugs`) replace, and `null` deletes a key. An overlay's `services:` may be a mapping (e.g. `services: { api: { url: http://api.prod.internal:3000 } }`) or a list of service files resolved relative to the overlay file. Validation and control-plane errors name the exact file that set the failing field.
 
-## `plat5.local.yml`
+## Local config (`plat5.local.yml` & `.env.local`)
 
-How `plat5 start` runs the project on your machine. A deployment never reads it, and it holds nothing that's in `plat5.yml`. Found by walking up from the working directory; `plat5.yml` is the file beside it. Relative paths resolve against its directory. Unknown keys are errors, with a hint that a newer CLI may know them.
+`plat5.local.yml` holds laptop orchestration only (project ID, `cli:` floor, ports, modules, versions/checkouts, compose files, and `idp_config` paths). A production deployment never reads it. Runtime service settings and secrets (`SECRET_BRAND`, `AUTHORIZER_*`, `OPERATOR_AUTHORIZER_*`, `AUDIT_MODE`, `RATE_LIMIT_ENABLED`, `UPSTREAM_SIGNING_KEY`, `OPERATOR_UPSTREAM_SIGNING_KEY`, `CORS_*`) live in `.env.local` (mode `0600`, gitignored) using the exact same container environment variable names as production. All published stack ports bind `${PLAT5_BIND_HOST:-127.0.0.1}` (loopback by default).
 
-`cli:` is the oldest CLI that reads the file. `plat5 init` writes the version that introduced the newest key it uses (`internal/config.SchemaVersion`), not its own version, and every command checks it first: an older CLI says the project needs a newer one and how to upgrade, instead of failing on a key. Raise `SchemaVersion` in a release that adds a key. A dev build, one built without a release version (`go build` from a checkout), passes every floor and says so in one line: `plat5: a dev build (no release version), so plat5.local.yml's cli: >=0.21.0 is not checked`.
-
-```yaml
-project_id: my-app                 # plat5 init --project-id, else the directory name; one folder per id, see State
-cli: ">=0.21.0"                    # the oldest plat5 CLI that reads this file
-env_file: .env.local               # optional; default .env.local (standard container runtime env vars & secrets)
-
-versions:                          # image tags; plat5 init writes the latest of each
-  plat5: v0.22.0
-  auth: v0.6.0                     # also the operator IdP's
-  operator: v0.12.0
-
-modules:                           # auth, operator default true
-  auth: true
-  operator: true
-
-observability:
-  mode: local                      # local (lgtm + alloy, default) | alloy-only | off
-
-infra:                             # optional project-owned infra (Cerbos, Topaz, Keycloak); stays up on -x app
-  compose: ./docker-compose.infra.yml
-
-app:                               # your app; plat5 start runs it after Plat5
-  compose: ./docker-compose.yml
-  web: http://localhost:3001       # its browser origin: wires local Auth redirect allowlists and Gateway CORS
-
-operator:                          # the operator module
-  config: ./operator.yml           # the operator gateway's CONFIG_FILE; required with the module
-  auth: true                       # set false when using operator_idp_config or OPERATOR_AUTH_* in .env.local
-  console:                         # the operator console: app.compose includes it, start runs it with the module
-    compose: ./operator-console/docker-compose.yml
-    web: http://localhost:5412     # its origin: allowed to sign in with the operator IdP and call the operator gateway
-  origins: []                      # more origins the operator IdP and gateway allow; each also allows <origin>/callback
-
-# Optional
-idp_config: ./idp/idp.yml          # portable IDP_CONFIG_FILE for gateway (when modules.auth: false)
-operator_idp_config: ./idp/operator-idp.yml  # portable IDP_CONFIG_FILE for operator (when operator.auth: false)
-compose_overrides: []              # optional extra compose files merged onto the core stack
-ports:                             # host ports; these are the defaults
-  gateway: 5400
-  auth: 5401
-  control_plane: 5402
-  grafana: 5403
-  otlp_grpc: 4317
-  otlp_http: 4318
-  operator: 5410
-  operator_auth: 5411
-admin_token: dev-admin-token       # local only
-auth:                              # local Auth, beyond app.web
-  clients: [plat5]                 # also the gateway's audiences (Plat5 Auth's aud is the client id)
-  origins: []                      # each also allows <origin>/callback
-  redirect_uris: []
-  theme_file: ./theme.json         # theme JSON for the sign-in page
-otel:
-  endpoint: http://host.docker.internal:4318   # your collector, instead of the observability module
-source:                            # contributors: build from checkouts; plat5 init --sources writes it (see below)
-  plat5: ../plat5
-```
-
-Runtime service settings (`SECRET_BRAND`, `AUTHORIZER_*`, `OPERATOR_AUTHORIZER_*`, `AUDIT_MODE`, `RATE_LIMIT_ENABLED`, `UPSTREAM_SIGNING_KEY`, `CORS_*`) live in `.env.local` using the exact same container environment variable names as production — see [`docs/reference/local-config.md`](docs/reference/local-config.md).
+- Full `plat5.local.yml`, `.env.local`, multi-client `auth.clients` (`AUTH_CLIENTS_FILE`), per-plane signing keys, and `AppEnv` reference: **[`docs/reference/local-config.md`](docs/reference/local-config.md)**.
 
 ### Your app and its url
 
 A service file's `url` is the address the gateway reaches, in the local stack as in any deployment, so `plat5 start` and `plat5 apply` send the same config. Write it with your app's compose service name: `url: http://api:3000`.
 
-When `plat5 start` runs `app.compose` or `infra.compose`, each service a `url` names is put on the Plat5 network with a generated override (`app-override.yml` / `infra-override.yml` in the stack dir), so the gateway reaches it by name, the same way on every OS. Its host port can then be bound to `127.0.0.1`: only the gateway may reach a Plat5 service, and the host port is for your own curls. With `plat5 start -x app` there is no app container (`infra.compose` stays running): `start` maps the name to your machine on the gateway (`extra_hosts: api:host-gateway`), so the app must listen there on the url's port, beyond loopback on Linux.
+When `plat5 start` runs `app.compose` or `infra.compose`, each service a `url` names is put on the Plat5 network with a generated override (`app-override.yml` / `infra-override.yml` in the stack dir), so the gateway reaches it by name on every OS. With `plat5 start -x app` there is no app container (`infra.compose` stays running): `start` maps the name to your machine on the gateway (`extra_hosts: api:host-gateway`), so the app must listen on the url's port beyond loopback on Linux.
 
-**Reserved compose service names:** Project services in `app.compose` and `infra.compose` cannot share a name with any embedded Plat5 stack service (`gateway`, `control-plane`, `identity`, `audit`, `postgres`, `valkey`, `db-init`, `auth`, `operator`, `operator-audit`, `operator-audit-migrate`, `operator-auth`, `lgtm`, `alloy`); rename any colliding service.
+**Reserved compose service names:** Project services in `app.compose` and `infra.compose` cannot share a name with any embedded Plat5 stack service (`gateway`, `control-plane`, `identity`, `audit`, `postgres`, `valkey`, `db-init`, `auth`, `operator`, `operator-audit`, `operator-audit-migrate`, `operator-auth`, `lgtm`, `alloy`).
 
-The compose contract for project apps and consoles: `plat5 start` runs them with `docker compose -p <project_id> up -d --build --wait` and this env, so they can reference `${PLAT5_GATEWAY_URL}`:
-
-| Env | |
-|-----|--|
-| `PLAT5_GATEWAY_URL` | The gateway, as the browser reaches it |
-| `PLAT5_AUTH_URL` | The customer IdP's issuer, as the browser reaches it |
-| `PLAT5_AUTH_CLIENT_ID` | The OAuth client id (`plat5`) |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | Where to send traces and metrics (Alloy on the host, `http://host.docker.internal:4318`), or empty |
-| `PLAT5_OPERATOR_URL` | The operator gateway, as the browser reaches it |
-| `PLAT5_OPERATOR_AUTH_URL` | The operator IdP's issuer, as the browser reaches it |
-| `PLAT5_OPERATOR_CLIENT_ID` | The operator console's OAuth client id (`operator-console`) |
-| `PLAT5_UPSTREAM_SIGNING_PUBLIC_KEY` | Base64url Ed25519 public key automatically derived when `UPSTREAM_SIGNING_KEY` is set in `.env.local` |
+`plat5 start` runs project apps and consoles with `docker compose -p <project_id> up -d --build --wait` and injects standard `PLAT5_*` / `OTEL_*` variables (while stripping private platform secrets such as `UPSTREAM_SIGNING_KEY`, `OPERATOR_UPSTREAM_SIGNING_KEY`, `ADMIN_TOKEN`, `PLAT5_TOKEN`, and `AUTH_KEY_ENCRYPTION_KEY`) — see [`docs/reference/local-config.md`](docs/reference/local-config.md#app-and-infra-environment-variables).
 
 ## Plugins
 
@@ -246,7 +177,7 @@ plat5 init scratch --sources .. --project-id scratch-cli --example tasks-saas -y
 cd scratch && plat5 start     # builds, then runs; the first Rust build takes a while
 ```
 
-A CLI built from this checkout with no version flag is a dev build ([`cli:`](#plat5localyml)): it runs any project, so `go build -o plat5 ./cmd/plat5` is all `--sources` needs.
+A CLI built from this checkout with no version flag is a dev build ([`docs/reference/local-config.md`](docs/reference/local-config.md)): it runs any project, so `go build -o plat5 ./cmd/plat5` is all `--sources` needs.
 
 The embedded compose files (`internal/bundle/stack`) track `plat5` HEAD, so a `plat5` checkout at HEAD runs as it will ship. For hot reload of one service, use that repo's own dev compose.
 

@@ -138,7 +138,7 @@ List of `{ id: "<name>" }` or `{ type: "<type>", authorizer_style: "<style>" }` 
 
 ## `prompts`
 
-Prompts are declarative so the CLI can render them in the wizard, accept them via `--set <plugin>.<key>=<val>` (or `--set <slot>.<key>=<val>`), and enforce secret hygiene automatically.
+Prompts are declarative so the CLI can render them in the wizard, accept them via `--set <plugin>.<key>=<val>`, `--set-env <plugin>.<key>=ENV_VAR`, or `--set-file <plugin>.<key>=/path` (unqualified `key=…` works when one plugin is selected; `<slot>.<key>` and `<service_name>.<key>` also work), and enforce secret hygiene automatically.
 
 | Field | Required | Rule |
 |-------|----------|------|
@@ -154,11 +154,15 @@ Prompts are declarative so the CLI can render them in the wizard, accept them vi
 | `when` | no | Simple condition (`"<key> == <value>"` or `"<key> != <value>"`) to show/hide follow-up prompts dynamically. |
 
 > [!IMPORTANT]
-> Prompts with `type: secret` are masked on input, never echoed in logs or the printed reproducible CLI command, and never written into YAML files—only into `.env.local` (mode `0600`).
+> Prompts with `type: secret` are masked on input, never echoed in logs, validation errors, or the printed reproducible CLI command, and never written into YAML files—only into `.env.local` (mode `0600`). Prefer `--set-env` or `--set-file` over `--set` for secrets in automation so values stay out of shell history and process lists.
 
 ## `verify`
 
-Optional read-only HTTP preflight check executed after prompts are answered (skipped with `-y`, `--no-verify`, or offline mode). Failure warns and lets the user re-edit prompts or continue anyway.
+Optional read-only HTTP preflight check executed after prompts are answered.
+
+- **When skipped:** Always skipped under `--dry-run`, `--no-verify`, or `-y` (unless `--verify` is passed explicitly alongside `-y`).
+- **Secret confirmation:** If `http_get`, `http_head`, or `headers` references any `type: secret` prompt, interactive runs display the masked preview URL, secret prompt keys, and header names and require explicit confirmation before sending the HTTP request. Non-interactive `-y --verify` runs skip secret-bearing probes automatically.
+- **On failure:** Interactive runs show the failure and let the user re-edit prompts (preserving `--set`/`--set-env`/`--set-file` values and prior answers), continue anyway, or cancel.
 
 | Field | Required | Rule |
 |-------|----------|------|
@@ -203,7 +207,7 @@ Fragments describe structured edits applied to project root files instead of cop
 
 | Key | Target file | Merge semantics |
 |-----|-------------|-----------------|
-| `plat5` | `plat5.yml` | RFC 7396 merge-patch (maps merge recursively, lists/scalars replace, `null` deletes a key). Same semantics as `plat5yml.LoadMany`. |
+| `plat5` | `plat5.yml` | RFC 7396 merge-patch (maps merge recursively, lists/scalars replace, `null` deletes a key). Validated in memory against Plat5's [`schema/plat5-file.json`](https://github.com/plat5dev/plat5/blob/master/schema/plat5-file.json) authoring schema (see Plat5's [`plat5.yml` reference](https://github.com/plat5dev/plat5/blob/master/docs/reference/config/plat5-yml.md)) and `plat5/pkg/config` semantic rules. |
 | `operator` | `operator.yml` | RFC 7396 merge-patch. Applied only when the operator module is enabled. |
 | `local` | `plat5.local.yml` | RFC 7396 merge-patch. |
 | `services` | `services/<name>.yml` + `plat5.yml` `services:` | List of string paths (e.g. `services/api.yml`) or `{ src, dest }` mappings (e.g. `{ src: services/service.yml, dest: "services/[[.ServiceName]].yml" }`). Copied/rendered into project root `services/` and appended to `plat5.yml`'s `services:` list (deduplicated; duplicate service name is an error). |
@@ -240,14 +244,14 @@ When copying a plugin's directory into `target`:
 
 ## Complete examples
 
-### 1. Customer / Operator IdP (`idp/auth0/plat5.plugin.yml`)
+### 1. Customer / Operator IdP (`idp/auth0/plat5.plugin.yml` + `idp.yml`)
 
 ```yaml
 schema: 1
 name: auth0
 type: idp
 description: Auth0 OIDC / OAuth 2.0
-cli: ">=0.20.0"
+cli: ">=0.21.0"
 
 prompts:
   - key: domain
@@ -263,25 +267,42 @@ prompts:
   - key: client_id
     type: input
     title: Application Client ID (for console sign-in)
-    validate: nonempty
+    placeholder: your-spa-client-id
+    required: false
 
 verify:
   http_get: "https://[[.Prompt.domain]]/.well-known/jwks.json"
   expect_status: 200
   label: Verifying Auth0 JWKS endpoint
 
+render:
+  - idp.yml
+
 fragments:
   local:
     modules:
       auth: false
-    idp:
-      issuer: "https://[[.Prompt.domain]]/"
-      jwks_uri: "https://[[.Prompt.domain]]/.well-known/jwks.json"
-      audiences: ["[[.Prompt.audience]]"]
-      client_id: "[[.Prompt.client_id]]"
-      subject_claim: sub
-      name_claims: [name, nickname]
+    idp_config: "./[[.TargetDir]]/idp.yml"
+  env:
+    - name: '[[if eq .Slot "operator-idp"]]PLAT5_OPERATOR_CLIENT_ID[[else]]PLAT5_AUTH_CLIENT_ID[[end]]'
+      value: "[[.Prompt.client_id]]"
+  gitignore:
+    - ".env.local"
 ```
+
+Beside it, `idp/auth0/idp.yml` renders a portable `IDP_CONFIG_FILE` matching `plat5/schema/idp_auth.json`:
+
+```yaml
+issuers:
+  - name: auth0
+    issuer: "https://[[.Prompt.domain]]/"
+    jwks_uri: "https://[[.Prompt.domain]]/.well-known/jwks.json"
+    audiences: ["[[.Prompt.audience]]"]
+    subject_claim: sub
+    name_claims: [name, nickname]
+```
+
+When attached to `operator-idp`, the engine automatically remaps `idp_config` → `operator_idp_config` and sets `operator.auth: false` without touching customer `modules.auth`.
 
 ### 2. Service Template (`services/go-fiber-service/plat5.plugin.yml`)
 

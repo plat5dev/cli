@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -13,22 +14,22 @@ import (
 	"github.com/plat5dev/cli/internal/auth"
 )
 
-func TestConfigClientAuthPrecedenceAndCachedLogin(t *testing.T) {
+func clearAuthEnv(t *testing.T) {
+	t.Helper()
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("PLAT5_CONTROL_PLANE_URL", "")
 	t.Setenv("PLAT5_TOKEN", "")
 	t.Setenv("PLAT5_TOKEN_FILE", "")
 	t.Setenv("PLAT5_TOKEN_CMD", "")
+	t.Setenv("PLAT5_OIDC_TOKEN", "")
+	t.Setenv("PLAT5_OIDC_AUDIENCE", "")
 	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "")
 	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "")
-	t.Setenv("PLAT5_OIDC_TOKEN", "")
-	t.Chdir(t.TempDir())
+}
 
-	oldURL, oldTok, oldFile, oldCmd := flagControlPlaneURL, flagToken, flagTokenFile, flagTokenCmd
-	flagControlPlaneURL, flagToken, flagTokenFile, flagTokenCmd = "", "", "", ""
-	t.Cleanup(func() {
-		flagControlPlaneURL, flagToken, flagTokenFile, flagTokenCmd = oldURL, oldTok, oldFile, oldCmd
-	})
+func TestConfigClientAuthPrecedenceAndCachedLogin(t *testing.T) {
+	clearAuthEnv(t)
+	t.Chdir(t.TempDir())
 
 	// 1. Cached login session is picked up for its control-plane URL.
 	store, err := auth.DefaultStore()
@@ -43,8 +44,8 @@ func TestConfigClientAuthPrecedenceAndCachedLogin(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	flagControlPlaneURL = "https://cp.prod.example.com"
-	c, err := configClient()
+	cpFlags := controlPlaneFlags{url: "https://cp.prod.example.com"}
+	c, err := cpFlags.resolveClient(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,31 +56,36 @@ func TestConfigClientAuthPrecedenceAndCachedLogin(t *testing.T) {
 	// 2. --token-file overrides cached login.
 	tokFile := filepath.Join(t.TempDir(), "sa.jwt")
 	_ = os.WriteFile(tokFile, []byte("file-jwt\n"), 0o600)
-	flagTokenFile = tokFile
-	c, err = configClient()
+	cpFlags.tokenFile = tokFile
+	c, err = cpFlags.resolveClient(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.AdminToken != "file-jwt" {
 		t.Fatalf("expected token-file, got %q", c.AdminToken)
 	}
-	flagTokenFile = ""
 
-	// 3. --token overrides everything.
-	flagToken = "explicit-token"
-	c, err = configClient()
+	// 2b. Combining --token and --token-file is rejected.
+	cpFlags.token = "explicit-token"
+	if _, err := cpFlags.resolveClient(context.Background()); err == nil || !strings.Contains(err.Error(), "cannot combine") {
+		t.Fatalf("expected mutual exclusion error, got %v", err)
+	}
+	cpFlags.tokenFile = ""
+
+	// 3. --token overrides cached login.
+	c, err = cpFlags.resolveClient(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.AdminToken != "explicit-token" {
 		t.Fatalf("expected explicit token, got %q", c.AdminToken)
 	}
-	flagToken = ""
+	cpFlags.token = ""
 
 	// 4. GitLab CI OIDC token is picked up when no cached login exists.
-	flagControlPlaneURL = "https://cp.ci.example.com"
+	cpFlags.url = "https://cp.ci.example.com"
 	t.Setenv("PLAT5_OIDC_TOKEN", "gitlab-oidc-jwt")
-	c, err = configClient()
+	c, err = cpFlags.resolveClient(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +94,40 @@ func TestConfigClientAuthPrecedenceAndCachedLogin(t *testing.T) {
 	}
 }
 
-func TestValidateAuthConfigOffline(t *testing.T) {
+// Remote control planes must fail closed when no explicit/OIDC credential exists,
+// and must never leak local admin_token or dev-admin-token (C4-3).
+func TestConfigClientRemoteFailClosed(t *testing.T) {
+	clearAuthEnv(t)
+	proj := t.TempDir()
+	yml := "versions: {plat5: v0.23.0, auth: v0.7.0}\nmodules: {operator: false}\nadmin_token: local-secret-tok\n"
+	if err := os.WriteFile(filepath.Join(proj, "plat5.local.yml"), []byte(yml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(proj)
+
+	// Remote URL with no credentials fails closed.
+	cpFlags := controlPlaneFlags{url: "https://cp.staging.example.com"}
+	if _, err := cpFlags.resolveClient(context.Background()); err == nil || !strings.Contains(err.Error(), "no credentials for remote control plane") {
+		t.Fatalf("expected remote fail-closed error, got %v", err)
+	}
+
+	// Corrupt credentials.json fails closed instead of silently ignoring.
+	store, err := auth.DefaultStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(store.Path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(store.Path, []byte("{corrupt json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cpFlags.resolveClient(context.Background()); err == nil || !strings.Contains(err.Error(), "corrupt credentials") {
+		t.Fatalf("expected corrupt credentials error, got %v", err)
+	}
+}
+
+func TestValidateAuthAndIDPConfigOffline(t *testing.T) {
 	dir := t.TempDir()
 	validPath := filepath.Join(dir, "control-plane-auth.yml")
 	validYAML := `issuers:
@@ -106,12 +145,10 @@ func TestValidateAuthConfigOffline(t *testing.T) {
 `
 	_ = os.WriteFile(validPath, []byte(validYAML), 0o644)
 
-	oldAuthCfg := flagAuthConfig
-	t.Cleanup(func() { flagAuthConfig = oldAuthCfg })
-
-	flagAuthConfig = validPath
+	cmd := newValidateCmd()
+	cmd.SetArgs([]string{"--auth-config", validPath})
 	out := captureStdout(t, func() {
-		if err := runValidate(validateCmd, nil); err != nil {
+		if err := cmd.Execute(); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -131,16 +168,36 @@ func TestValidateAuthConfigOffline(t *testing.T) {
           repository: ["*"]
 `
 	_ = os.WriteFile(badPath, []byte(badYAML), 0o644)
-	flagAuthConfig = badPath
+	badCmd := newValidateCmd()
+	badCmd.SetArgs([]string{"--auth-config", badPath})
 	var err error
-	_ = captureStderr(t, func() { err = runValidate(validateCmd, nil) })
+	_ = captureStderr(t, func() { err = badCmd.Execute() })
 	if err == nil {
 		t.Fatal("expected bad auth config to fail validation")
+	}
+
+	// IDP config validation.
+	idpPath := filepath.Join(dir, "idp.yml")
+	idpYAML := `issuers:
+  - name: okta
+    issuer: https://acme.okta.com/oauth2/default
+    audiences: [api://plat5]
+`
+	_ = os.WriteFile(idpPath, []byte(idpYAML), 0o644)
+	idpCmd := newValidateCmd()
+	idpCmd.SetArgs([]string{"--idp-config", idpPath})
+	out = captureStdout(t, func() {
+		if err := idpCmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(out, "is valid: 1 issuers.") {
+		t.Fatalf("unexpected idp output: %q", out)
 	}
 }
 
 func TestWhoAmIAndApplyChangeHeaders(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	clearAuthEnv(t)
 	t.Setenv("GITHUB_SHA", "deadbeef1234")
 	var gotReason, gotRef string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -165,14 +222,10 @@ func TestWhoAmIAndApplyChangeHeaders(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	oldURL, oldTok, oldReason, oldRef := flagControlPlaneURL, flagToken, flagApplyReason, flagApplyRef
-	flagControlPlaneURL, flagToken, flagApplyReason, flagApplyRef = srv.URL, "tok", "INC-42 rollback", ""
-	t.Cleanup(func() {
-		flagControlPlaneURL, flagToken, flagApplyReason, flagApplyRef = oldURL, oldTok, oldReason, oldRef
-	})
-
+	whoCmd := newWhoAmICmd()
+	whoCmd.SetArgs([]string{"--control-plane-url", srv.URL, "--token", "tok"})
 	out := captureStdout(t, func() {
-		if err := runWhoAmI(whoamiCmd, nil); err != nil {
+		if err := whoCmd.Execute(); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -180,10 +233,20 @@ func TestWhoAmIAndApplyChangeHeaders(t *testing.T) {
 		t.Fatalf("unexpected whoami output: %q", out)
 	}
 
-	planPath := filepath.Join(t.TempDir(), "plan.json")
-	_ = os.WriteFile(planPath, []byte(`{"kinds":{},"expect":{"revision":8}}`), 0o644)
+	planPath := filepath.Join(t.TempDir(), "saved.plan")
+	env := savedPlanEnvelope{
+		Schema:   savedPlanSchema,
+		Revision: 8,
+		Expect:   map[string]any{"revision": 8},
+		Config:   map[string]any{"kinds": map[string]any{}},
+	}
+	raw, _ := json.Marshal(env)
+	_ = os.WriteFile(planPath, raw, 0o644)
+
+	applyCmd := newApplyCmd()
+	applyCmd.SetArgs([]string{"--control-plane-url", srv.URL, "--token", "tok", "--reason", "INC-42 rollback", planPath})
 	_ = captureStdout(t, func() {
-		if err := runApply(applyCmd, []string{planPath}); err != nil {
+		if err := applyCmd.Execute(); err != nil {
 			t.Fatal(err)
 		}
 	})

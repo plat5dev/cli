@@ -16,8 +16,8 @@ func TestResetNeedsYesWithoutATerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(dir)
-	resetYes = false
-	err := runReset(resetCmd, nil)
+	cmd := newResetCmd()
+	err := cmd.Execute()
 	if err == nil || !strings.Contains(err.Error(), "pass -y") {
 		t.Fatalf("err = %v", err)
 	}

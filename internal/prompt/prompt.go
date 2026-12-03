@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/term"
 )
 
 // Interactive reports whether stdin and stdout are terminals: someone to ask.
@@ -16,11 +18,10 @@ func Interactive() bool {
 func StdoutTerminal() bool { return terminal(os.Stdout) }
 
 func terminal(f *os.File) bool {
-	fi, err := f.Stat()
-	if err != nil {
+	if f == nil {
 		return false
 	}
-	return fi.Mode()&os.ModeCharDevice != 0
+	return term.IsTerminal(int(f.Fd()))
 }
 
 // ExpandPath trims space and expands a leading ~/.

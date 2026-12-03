@@ -246,7 +246,7 @@ func TestSanitizeProjectID(t *testing.T) {
 		"Über":                  "ber",
 		"x.y-z":                 "xy-z",
 		"!!!":                   "",
-		strings.Repeat("a", 70): strings.Repeat("a", 64),
+		strings.Repeat("a", 70): strings.Repeat("a", 63),
 	} {
 		if got := SanitizeProjectID(in); got != want {
 			t.Errorf("%q: got %q, want %q", in, got, want)
@@ -287,7 +287,7 @@ otel:
 	if got := strings.Join(r.GatewayCORSOrigins(), ","); got != "http://localhost:3001,https://app.example.com" {
 		t.Fatalf("CORS origins = %q", got)
 	}
-	if r.ObservabilityMode != ObservabilityAlloyOnly || r.OtelHeadersEnv() != "Authorization=Bearer tok_123" {
+	if r.ObservabilityMode != ObservabilityAlloyOnly || r.OtelHeadersEnv() != "Authorization=Bearer%20tok_123" {
 		t.Fatalf("obs=%q headers=%q", r.ObservabilityMode, r.OtelHeadersEnv())
 	}
 

@@ -1,7 +1,7 @@
 # Embedded by plat5 CLI: the observability module.
 # grafana/otel-lgtm is Grafana, Loki, Tempo, and Prometheus in one container. Alloy is
-# the OTLP endpoint for Plat5 and your app, and reads every container's logs from the
-# Docker socket.
+# the OTLP endpoint for Plat5 and your app, and collects Docker logs strictly scoped
+# to this project's compose stacks (${PLAT5_LOG_PROJECTS}).
 services:
   lgtm:
     image: grafana/otel-lgtm:0.36.0
@@ -9,7 +9,7 @@ services:
       service.name: lgtm
       service.namespace: observability
     ports:
-      - "127.0.0.1:${GRAFANA_PORT:?}:3000"
+      - "${PLAT5_BIND_HOST:-127.0.0.1}:${GRAFANA_PORT:?}:3000"
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
@@ -36,8 +36,8 @@ services:
       service.name: alloy
       service.namespace: observability
     ports:
-      - "127.0.0.1:${OTLP_GRPC_PORT:?}:4317"
-      - "127.0.0.1:${OTLP_HTTP_PORT:?}:4318"
+      - "${PLAT5_BIND_HOST:-127.0.0.1}:${OTLP_GRPC_PORT:?}:4317"
+      - "${PLAT5_BIND_HOST:-127.0.0.1}:${OTLP_HTTP_PORT:?}:4318"
     command:
       - run
       - --server.http.listen-addr=0.0.0.0:12345
@@ -45,6 +45,7 @@ services:
       - /etc/alloy/config.alloy
     environment:
       ALLOY_DEPLOY_MODE: docker
+      PLAT5_LOG_PROJECTS: ${PLAT5_LOG_PROJECTS:?}
       LOKI_URL: http://lgtm:3100/loki/api/v1/push
       LOKI_USER: ""
       LOKI_TOKEN: ""
@@ -59,11 +60,18 @@ services:
       - ./observability/config.alloy:/etc/alloy/config.alloy:ro
       - alloy_data:/var/lib/alloy
       - /var/run/docker.sock:/var/run/docker.sock:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     networks:
       - plat5
     depends_on:
       lgtm:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/12345 && printf \"GET /-/ready HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q 200 <&3'"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
     restart: unless-stopped
 
 volumes:

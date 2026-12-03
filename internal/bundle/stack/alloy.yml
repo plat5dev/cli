@@ -1,6 +1,6 @@
 # Embedded by plat5 CLI: Alloy-only observability mode (no local lgtm container).
 # Receives OTLP from Plat5 and your apps and forwards traces, metrics, and Docker
-# logs to a remote OTLP gateway (e.g. Grafana Cloud, Honeycomb, Axiom, Datadog).
+# logs (strictly scoped to ${PLAT5_LOG_PROJECTS}) to a remote OTLP gateway.
 services:
   alloy:
     image: grafana/alloy:v1.10.0
@@ -8,8 +8,8 @@ services:
       service.name: alloy
       service.namespace: observability
     ports:
-      - "127.0.0.1:${OTLP_GRPC_PORT:?}:4317"
-      - "127.0.0.1:${OTLP_HTTP_PORT:?}:4318"
+      - "${PLAT5_BIND_HOST:-127.0.0.1}:${OTLP_GRPC_PORT:?}:4317"
+      - "${PLAT5_BIND_HOST:-127.0.0.1}:${OTLP_HTTP_PORT:?}:4318"
     command:
       - run
       - --server.http.listen-addr=0.0.0.0:12345
@@ -17,14 +17,22 @@ services:
       - /etc/alloy/config.alloy
     environment:
       ALLOY_DEPLOY_MODE: docker
+      PLAT5_LOG_PROJECTS: ${PLAT5_LOG_PROJECTS:?}
       REMOTE_OTLP_ENDPOINT: ${REMOTE_OTLP_ENDPOINT:?}
       REMOTE_OTLP_HEADERS_JSON: ${REMOTE_OTLP_HEADERS_JSON:-{}}
     volumes:
       - ./observability/config-otlp.alloy:/etc/alloy/config.alloy:ro
       - alloy_data:/var/lib/alloy
       - /var/run/docker.sock:/var/run/docker.sock:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     networks:
       - plat5
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/12345 && printf \"GET /-/ready HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q 200 <&3'"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
     restart: unless-stopped
 
 volumes:

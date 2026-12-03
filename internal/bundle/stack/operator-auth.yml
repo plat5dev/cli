@@ -10,8 +10,8 @@ services:
     image: ghcr.io/plat5dev/auth:${AUTH_VERSION:?}
     command: ["migrate"]
     environment:
-      DATABASE_URL: postgres://auth_owner:auth_owner@postgres:5432/operator_auth?sslmode=disable
-      APP_ROLE: auth_app
+      DATABASE_URL: postgres://operator_auth_owner:operator_auth_owner@postgres:5432/operator_auth?sslmode=disable
+      APP_ROLE: operator_auth_app
     networks:
       - plat5
     depends_on:
@@ -25,12 +25,13 @@ services:
     labels:
       service.name: operator-auth
       service.namespace: operator
-      metrics.port: "5001"
     ports:
-      - "${OPERATOR_AUTH_PORT:?}:5000"
+      - "${PLAT5_BIND_HOST:-127.0.0.1}:${OPERATOR_AUTH_PORT:?}:5000"
     environment:
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
-      DATABASE_URL: postgres://auth_app:auth_app@postgres:5432/operator_auth?sslmode=disable
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
+      OTEL_METRIC_EXPORT_INTERVAL: "10000"
+      DATABASE_URL: postgres://operator_auth_app:operator_auth_app@postgres:5432/operator_auth?sslmode=disable
       INTERNAL_PORT: 5001
       # Token iss: the origin operators sign in at, which the operator gateway checks.
       PUBLIC_ISSUER_URL: http://localhost:${OPERATOR_AUTH_PORT:?}
@@ -48,7 +49,7 @@ services:
       operator-auth-migrate:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:5001/health/ready"]
+      test: ["CMD", "/usr/local/bin/auth", "healthcheck"]
       interval: 2s
       timeout: 5s
       retries: 60

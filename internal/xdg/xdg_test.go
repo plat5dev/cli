@@ -24,3 +24,12 @@ func TestStateHomeOverride(t *testing.T) {
 		t.Fatalf("project dir %s", p)
 	}
 }
+
+func TestProjectDirRejectsTraversal(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	for _, bad := range []string{"", ".", "..", "../escape", "a/b", "-flag", "Demo", "a b", "a\\b"} {
+		if _, err := ProjectDir(bad); err == nil {
+			t.Errorf("ProjectDir(%q) succeeded, want error", bad)
+		}
+	}
+}

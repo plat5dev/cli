@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/plat5dev/cli/internal/fsutil"
 	"github.com/plat5dev/cli/internal/xdg"
 )
 
@@ -52,7 +53,8 @@ func (c *StoredCredential) Expired(now time.Time) bool {
 	return !now.Add(30 * time.Second).Before(c.ExpiresAt)
 }
 
-// Store persists login credentials in $XDG_STATE_HOME/plat5/credentials.json (0600).
+// Store persists login credentials in $XDG_STATE_HOME/plat5/credentials.json (0600),
+// synchronized with an exclusive lockfile around load->refresh->save (C4-3).
 type Store struct {
 	Path string
 }
@@ -74,7 +76,11 @@ func normalizeURL(u string) string {
 	return strings.TrimRight(strings.TrimSpace(u), "/")
 }
 
-func (s *Store) read() (*credFile, error) {
+func (s *Store) lockPath() string {
+	return s.Path + ".lock"
+}
+
+func (s *Store) readUnlocked() (*credFile, error) {
 	data, err := os.ReadFile(s.Path)
 	if errors.Is(err, os.ErrNotExist) {
 		return &credFile{ControlPlanes: map[string]*StoredCredential{}}, nil
@@ -84,7 +90,7 @@ func (s *Store) read() (*credFile, error) {
 	}
 	var cf credFile
 	if err := json.Unmarshal(data, &cf); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", s.Path, err)
+		return nil, fmt.Errorf("corrupt credentials file %s: %w (run `plat5 logout --all` to reset)", s.Path, err)
 	}
 	if cf.ControlPlanes == nil {
 		cf.ControlPlanes = map[string]*StoredCredential{}
@@ -92,40 +98,22 @@ func (s *Store) read() (*credFile, error) {
 	return &cf, nil
 }
 
-func (s *Store) write(cf *credFile) error {
-	dir := filepath.Dir(s.Path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
+func (s *Store) writeUnlocked(cf *credFile) error {
 	data, err := json.MarshalIndent(cf, "", "  ")
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
-	tmp, err := os.CreateTemp(dir, ".credentials-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		os.Remove(tmpPath)
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		os.Remove(tmpPath)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmpPath)
-		return err
-	}
-	return os.Rename(tmpPath, s.Path)
+	return fsutil.WriteFileAtomic(s.Path, data, 0o600)
 }
 
 func (s *Store) Load(baseURL string) (*StoredCredential, error) {
-	cf, err := s.read()
+	unlock, err := lockFile(s.lockPath())
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	cf, err := s.readUnlocked()
 	if err != nil {
 		return nil, err
 	}
@@ -133,16 +121,53 @@ func (s *Store) Load(baseURL string) (*StoredCredential, error) {
 }
 
 func (s *Store) Save(baseURL string, cred *StoredCredential) error {
-	cf, err := s.read()
+	unlock, err := lockFile(s.lockPath())
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	cf, err := s.readUnlocked()
 	if err != nil {
 		return err
 	}
 	cf.ControlPlanes[normalizeURL(baseURL)] = cred
-	return s.write(cf)
+	return s.writeUnlocked(cf)
+}
+
+// Update runs fn under the store's exclusive flock lockfile for a single
+// control plane entry, saving any non-nil replacement returned by fn (C4-3).
+func (s *Store) Update(baseURL string, fn func(cur *StoredCredential) (*StoredCredential, bool, error)) (*StoredCredential, error) {
+	unlock, err := lockFile(s.lockPath())
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	cf, err := s.readUnlocked()
+	if err != nil {
+		return nil, err
+	}
+	key := normalizeURL(baseURL)
+	cur := cf.ControlPlanes[key]
+	next, save, err := fn(cur)
+	if err != nil {
+		return nil, err
+	}
+	if save {
+		cf.ControlPlanes[key] = next
+		if err := s.writeUnlocked(cf); err != nil {
+			return nil, err
+		}
+	}
+	return next, nil
 }
 
 func (s *Store) Delete(baseURL string) (bool, error) {
-	cf, err := s.read()
+	unlock, err := lockFile(s.lockPath())
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	cf, err := s.readUnlocked()
 	if err != nil {
 		return false, err
 	}
@@ -151,10 +176,15 @@ func (s *Store) Delete(baseURL string) (bool, error) {
 		return false, nil
 	}
 	delete(cf.ControlPlanes, key)
-	return true, s.write(cf)
+	return true, s.writeUnlocked(cf)
 }
 
 func (s *Store) ClearAll() error {
+	unlock, err := lockFile(s.lockPath())
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if err := os.Remove(s.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

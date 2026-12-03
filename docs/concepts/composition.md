@@ -43,18 +43,18 @@ A project `Spec` attaches plugins to orthogonal slots:
 
 | Slot | Accepts plugin `type` | Cardinality | Role |
 |------|-----------------------|-------------|------|
-| `idp` | `idp` | 0..1 (default `plat5-auth`) | Customer authentication (`modules.auth` or `idp:` block, optional local IdP container) |
+| `idp` | `idp` | 0..1 (default `plat5-auth`) | Customer authentication (`modules.auth` or portable `idp_config:` `IDP_CONFIG_FILE`, optional local IdP container) |
 | `authorizer` | `authorizer` | 0..1 (default `plat5-rbac`) | Customer authorization (built-in RBAC or external AuthZEN 1.0 PDP + starter policies) |
-| `service` | `service` | **0..N** | Application APIs and plug-and-play domain slices (`services/<name>.yml`, `<name>/`, compose include) |
+| `service` | `service` | **0..N** | Application APIs and plug-and-play domain slices (`services/<name>.yml`, `<name>/`, compose include; aliased via `:name` or `--as <name>`) |
 | `customer-console` | `customer-console` | 0..1 | General-purpose customer starter UI (`customer-console/`, compose file, `app.web`) adapted to your `plat5.yml` |
 | `operator-console` | `operator-console` | 0..1 | General-purpose operator starter UI (`operator-console/`, compose file, `operator.console`) adapted to your `plat5.yml` |
-| `operator-idp` | `idp` | 0..1 | Operator authentication (`operator.idp:`) |
-| `operator-authorizer` | `authorizer` | 0..1 | Operator authorization (`operator.yml` `authorizer:`) |
-| `observability` | `observability` | 0..1 (default `local-lgtm`) | Telemetry pipeline (`local-lgtm`, `grafana-cloud`, OTLP vendor, or `none`) |
+| `operator-idp` | `idp` | 0..1 | Operator authentication (`operator.auth` or portable `operator_idp_config:` `IDP_CONFIG_FILE`) |
+| `operator-authorizer` | `authorizer` | 0..1 | Operator authorization (portable `operator.yml` `authorizer:` mode + `OPERATOR_AUTHORIZER_*` in `.env.local`) |
+| `observability` | `observability` | 0..1 (default `local-lgtm`) | Telemetry pipeline (`local-lgtm`, `grafana-cloud`, `custom-otlp`, or `none`) |
 | `ci` | `ci` | 0..N | Additive CI workflows (GitHub Actions, GitLab CI, Docker build/push) |
 | `deploy` | `deploy` | 0..N | Additive deployment assets (environment overlays, Helm, Kustomize, ArgoCD) |
 
-Every `plat5 init` starts from one built-in canonical `plat5.yml` (`organization → project`, `admin`/`member`/`developer`/`viewer`, flat `standard` rate limit) that you own and edit freely. Standalone complete apps (`type: example` in `registry.yml`, such as `tasks-saas`, `topaz-documents`, `enterprise-sso`) are plain runnable directories copied via `plat5 init <dir> --example <id>`.
+Every `plat5 init` starts from one built-in canonical `plat5.yml` (`organization → project`, `admin`/`member`/`developer`/`viewer`, flat `standard` rate limit) and (when operator is enabled) a portable `operator.yml` (`services: {}` with no hardcoded deployment URLs or secrets — core service URLs come from env vars and app services come from `CONTROL_PLANE_URL`). Standalone complete apps (`type: example` in `registry.yml`, such as `tasks-saas`, `topaz-documents`, `enterprise-sso`) are plain runnable directories copied via `plat5 init <dir> --example <id>`.
 
 Single-select slots (`0..1`) implicitly replace/conflict with another plugin in the same slot. Multi-select slots (`0..N`) compose additively; two plugins writing the same output path, registering the same service name, or declaring overlapping HTTP routes fail during planning/validation before touching disk.
 
@@ -87,9 +87,9 @@ Both `plat5 init` and `plat5 add` execute the same six stages. Stages 1–5 perf
               writing .env.local with mode 0600, and print the reproducible CLI command.
 ```
 
-### Declarative built-in routes (`identity: true` & `audit: true`)
+### Declarative built-in routes (`identity: true` & `audit: true`) and offline `plat5 routes`
 
-Built-in `identity` and `audit` routes are declared directly in `plat5.yml` (`identity: true`, `audit: true`) and expanded natively by `control-plane` (and validated offline by `plat5/pkg/config`). There are no generated `services/identity.yml` or `services/audit.yml` files to maintain:
+Built-in `identity` and `audit` routes are declared directly in `plat5.yml` (`identity: true`, `audit: true`) and expanded natively by `control-plane` (and validated/inspected offline by `plat5 validate` and `plat5 routes list` via `plat5/pkg/config`, with `plat5 routes list --live` available to verify against a running control plane). There are no generated `services/identity.yml` or `services/audit.yml` files to maintain:
 
 - **Permission separator adaptation:** Top-level `permission_separator` in `plat5.yml` (e.g. `"_"` for Topaz) governs built-in `identity`/`audit` route permissions alongside rendered `services/*.yml`.
 - **Automatic wrap precedence:** If a user service file declares a route on the same method + path as a built-in `identity` or `audit` route (e.g. wrapping `POST /orgs`), the user service automatically takes precedence without manual excludes or regeneration.
@@ -99,25 +99,32 @@ Built-in `identity` and `audit` routes are declared directly in `plat5.yml` (`id
 Plugins may prompt for credentials (Stripe API keys, Grafana Cloud tokens, OTLP headers, AuthZEN PDP bearer tokens, IdP client secrets). The engine enforces three hard rules:
 
 1. Any prompt with `type: secret` or `env` entry with `secret: true` is **never** written into `plat5.local.yml`, `plat5.yml`, `operator.yml`, or `docker-compose.yml`.
-2. Secret values are written **only** to `.env.local` (file mode `0600`). Config files reference them by `${ENV_VAR}` interpolation or `token_env: ENV_VAR`.
+2. Secret values are written **only** to `.env.local` (file mode `0600`). Runtime containers read standard env vars (`AUTHORIZER_TOKEN`, `OPERATOR_AUTHORIZER_TOKEN`, `UPSTREAM_SIGNING_KEY`, `OPERATOR_UPSTREAM_SIGNING_KEY`), and `plat5.local.yml` references secrets solely by `${ENV_VAR}` interpolation.
 3. Every project with a `.env.local` also gets `.env.example` (key names + comments, no secret values) and `.env.local` added to `.gitignore`.
 
-## Day-2 additions (`plat5 add`)
+## Day-2 additions and switch-backs (`plat5 add`)
 
-Because `blueprint.Build` emits an explicit `Plan` (`CreateFile`, `MergeYAML`, `AppendLines`, `AddComposeInclude`), `plat5 add <ref>` reuses the same pipeline against an existing project directory:
+Because `blueprint.Build` emits an explicit `Plan` (`CreateFile`, `MergeYAML`, `AppendLines`, `AddComposeInclude`), `plat5 add <ref>` reuses the same pipeline against an existing project directory — including `:alias` / `--as` parity for service templates and clean Day-2 switch-backs to built-in defaults:
 
 ```bash
 plat5 add stripe-billing                  # type: service inferred from manifest → billing/ + services/billing.yml
-plat5 add go-fiber-service --as orders    # instantiate a bare starter under a custom service name
+plat5 add go-fiber-service --as orders    # or: plat5 add go-fiber-service:orders (matches init --service ref:alias)
 plat5 add github-actions                  # type: ci inferred → .github/workflows/*
 plat5 add okta --slot operator-idp        # disambiguate slot when a type can attach to either plane
-plat5 add stripe-billing --dry-run        # preview file diff and config changes without writing
+plat5 add stripe-billing --dry-run        # preview file diff and config changes without writing (skips verify probes)
+
+# Day-2 switch-backs clean up stale external keys automatically:
+plat5 add plat5-auth                      # clears idp_config, re-enables modules.auth: true
+plat5 add plat5-auth --slot operator-idp  # clears operator_idp_config, re-enables operator.auth: true
+plat5 add plat5-rbac                      # removes external authorizer: block and restores built-in RBAC
+plat5 add custom-otlp                     # replaces vendor OTLP endpoint/headers (omits otel.headers if blank)
+plat5 add local-lgtm                      # clears otel: block and restores observability.mode: local
 ```
 
 - Reads existing `plat5.yml`, `services/*.yml`, `plat5.local.yml`, `operator.yml`, `docker-compose.infra.yml`, and `docker-compose.yml` as the starting state instead of the built-in default `plat5.yml`.
 - Patches existing YAML files at the `yaml.Node` AST level so hand-written comments and key ordering are preserved.
 - Renders service and console templates against the project's actual `plat5.yml` `Kinds`, `HasAuthorizer`, and `ManagesRoles` (including any hierarchy edits you made after `init`).
-- Runs `plat5yml.Config.Validate()` across existing + newly added services before writing, catching route collisions or missing kinds immediately.
+- Runs `plat5/pkg/config` `ParseAndCheck` across existing + newly added services before writing, catching route collisions or missing kinds immediately.
 - Refuses to overwrite existing non-managed files unless `--force` is passed.
 
 ## Package boundaries in `cli/`

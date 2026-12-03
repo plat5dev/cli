@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -11,45 +12,66 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var routesCmd = &cobra.Command{
-	Use:   "routes",
-	Short: "The routes the gateway serves for the config",
+type routesOptions struct {
+	files fileFlags
+	cp    controlPlaneFlags
+	live  bool
 }
 
-var routesListCmd = &cobra.Command{
-	Use:   "list [-f file ...] [plat5.yml]",
-	Short: "Every service's expanded routes, built-in identity and audit included",
-	Long: `Every service's expanded routes, built-in identity and audit included, as the
+func newRoutesCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "routes",
+		Short: "The routes the gateway serves for the config",
+	}
+	cmd.AddCommand(newRoutesListCmd())
+	return cmd
+}
+
+func newRoutesListCmd() *cobra.Command {
+	opts := &routesOptions{}
+	cmd := &cobra.Command{
+		Use:   "list [-f file ...] [plat5.yml]",
+		Short: "Every service's expanded routes, built-in identity and audit included",
+		Long: `Every service's expanded routes, built-in identity and audit included, as the
 gateway matches them: method, public path, scope, upstream and permissions,
-sorted by path. The config goes to the control plane as a dry run, and the
-routes are the ones it expanded, so it needs a control plane, local or
-deployed. Nothing is applied.
+sorted by path.
+
+Runs offline by default using the local plat5/pkg/config expander. Pass --live
+to send the config as a dry run to a running control plane instead.
 
 Pass -f multiple times to merge environment overlays (-f plat5.yml -f plat5.prod.yml).`,
-	Args: cobra.MaximumNArgs(1),
-	RunE: runRoutesList,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if !opts.live && opts.cp.anySet(cmd) {
+				return fmt.Errorf("--control-plane-url and control-plane auth flags require --live")
+			}
+			return runRoutesList(cmd.Context(), opts, args)
+		},
+	}
+	opts.files.addFlag(cmd)
+	opts.cp.addFlags(cmd)
+	cmd.Flags().BoolVar(&opts.live, "live", false, "Expand routes via a live control-plane dry run instead of offline")
+	return cmd
 }
 
-func init() {
-	addFileFlag(routesListCmd)
-	addControlPlaneFlags(routesListCmd)
-	routesCmd.AddCommand(routesListCmd)
-}
-
-func runRoutesList(cmd *cobra.Command, args []string) error {
-	paths, err := configPaths(args)
+func runRoutesList(ctx context.Context, opts *routesOptions, args []string) error {
+	paths, err := opts.files.resolvePaths(args, true)
 	if err != nil {
 		return err
 	}
-	cfg, err := loadValid(paths...)
+	cfg, checked, err := loadValidChecked(paths...)
 	if err != nil {
 		return err
 	}
-	client, err := configClient()
+	if !opts.live {
+		printRoutes(os.Stdout, checked.Services)
+		return nil
+	}
+	client, err := opts.cp.resolveClient(ctx)
 	if err != nil {
 		return err
 	}
-	p, err := client.DryRun(cfg.Flat)
+	p, err := client.DryRunContext(ctx, cfg.Flat)
 	if err != nil {
 		return explain(cfg, err)
 	}

@@ -2,155 +2,40 @@ package controlplane
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
-	"strings"
 
 	plat5cfg "github.com/plat5dev/plat5/pkg/config"
+	plat5plan "github.com/plat5dev/plat5/pkg/config/plan"
 )
 
 // The config API (plat5 docs/reference/api/control-plane.md): dry run, apply,
 // revisions, reader status.
+// All plan, revision, and expanded service DTOs are directly aliased from
+// github.com/plat5dev/plat5/pkg/config and pkg/config/plan (C4-3).
 
-// Plan is a dry run's answer: the plan (plat5 docs/concepts/config.md#the-plan),
-// and every service of the planned config as the gateway feed serves it (plat5
-// docs/reference/api/control-plane.md#dry-run).
-type Plan struct {
-	Revision int64              `json:"revision"`
-	Summary  Summary            `json:"summary"`
-	Changes  []Change           `json:"changes"`
-	Services map[string]Service `json:"services"`
-}
+type (
+	Plan               = plat5plan.Plan
+	Summary            = plat5plan.Summary
+	Change             = plat5plan.Change
+	RouteChange        = plat5plan.RouteChange
+	Blocked            = plat5plan.Blocked
+	InTheWay           = plat5plan.InTheWay
+	Applied            = plat5plan.Applied
+	RevisionActor      = plat5plan.RevisionActor
+	ChangeMetadata     = plat5plan.ChangeMetadata
+	Service            = plat5cfg.ExpandedService
+	Timeouts           = plat5cfg.FilledTimeouts
+	Route              = plat5cfg.ExpandedRoute
+	Required           = plat5cfg.Required
+	AuthorizerResource = plat5cfg.Resource
+)
 
-type Summary struct {
-	Add     int64 `json:"add"`
-	Change  int64 `json:"change"`
-	Remove  int64 `json:"remove"`
-	Blocked int64 `json:"blocked"`
-}
-
-// Change is one plan line. Before and After hold only the fields that differ,
-// as the server sent them: Before is absent on an add, After on a remove.
-type Change struct {
-	Op      string          `json:"op"`
-	What    string          `json:"what"`
-	Name    string          `json:"name"`
-	Before  json.RawMessage `json:"before,omitempty"`
-	After   json.RawMessage `json:"after,omitempty"`
-	Routes  []RouteChange   `json:"routes,omitempty"`
-	Blocked *Blocked        `json:"blocked,omitempty"`
-}
-
-// RouteChange is one expanded route on a service line.
-type RouteChange struct {
-	Op     string          `json:"op"`
-	Method string          `json:"method"`
-	Path   string          `json:"path"`
-	Before json.RawMessage `json:"before,omitempty"`
-	After  json.RawMessage `json:"after,omitempty"`
-}
-
-type Blocked struct {
-	Reason   string   `json:"reason"`
-	InTheWay InTheWay `json:"in_the_way"`
-}
-
-type InTheWay struct {
-	Nodes  int64    `json:"nodes"`
-	Sample []string `json:"sample"`
-}
-
-// Service is a service as the gateway feed serves it, defaults filled in and
-// its routes expanded, sorted by path, then method (plat5
-// docs/reference/api/internal.md#control-plane-feeds).
-type Service struct {
-	URL          string   `json:"url"`
-	Timeouts     Timeouts `json:"timeouts"`
-	MaxBodyBytes uint64   `json:"max_body_bytes"`
-	Routes       []Route  `json:"routes"`
-}
-
-type Timeouts struct {
-	Connect string `json:"connect"`
-	Read    string `json:"read"`
-}
-
-// Route is one route as the gateway matches it.
-type Route struct {
-	Path     string `json:"path"`
-	Method   string `json:"method"`
-	Scope    string `json:"scope"`
-	Upstream string `json:"upstream"`
-	// Permissions is nil outside a kind scope.
-	Permissions  *Required           `json:"permissions"`
-	RateLimit    []string            `json:"rate_limit"`
-	Audit        bool                `json:"audit"`
-	AllowDeleted bool                `json:"allow_deleted"`
-	RequireJWT   bool                `json:"require_jwt,omitempty"`
-	Resource     *AuthorizerResource `json:"resource,omitempty"`
-}
-
-type AuthorizerResource struct {
-	Type string `json:"type"`
-	ID   string `json:"id"`
-}
-
-func (r AuthorizerResource) String() string {
-	return fmt.Sprintf("resource[%s:%s]", r.Type, r.ID)
-}
-
-// Required is permissions: a list, any one of which admits, or any_member.
-type Required struct {
-	AnyMember   bool
-	Permissions []string
-}
-
-func (r *Required) UnmarshalJSON(data []byte) error {
-	var s string
-	if json.Unmarshal(data, &s) == nil {
-		if s != "any_member" {
-			return fmt.Errorf("permissions: %q", s)
-		}
-		r.AnyMember = true
-		return nil
-	}
-	return json.Unmarshal(data, &r.Permissions)
-}
-
-func (r Required) String() string {
-	if r.AnyMember {
-		return "any_member"
-	}
-	return strings.Join(r.Permissions, ", ")
-}
-
-// Empty reports a plan with nothing to change.
-func (p *Plan) Empty() bool { return len(p.Changes) == 0 }
-
-// Applied is an apply's answer.
-type Applied struct {
-	Revision int64   `json:"revision"`
-	Summary  Summary `json:"summary"`
-}
-
-// RevisionActor is the verified caller identity recorded by the control plane.
-type RevisionActor struct {
-	Type       string `json:"type"`
-	Issuer     string `json:"issuer,omitempty"`
-	IssuerName string `json:"issuer_name,omitempty"`
-	Subject    string `json:"subject,omitempty"`
-}
-
-// ChangeMetadata is optional caller-supplied metadata recorded alongside a revision.
-type ChangeMetadata struct {
-	Reason string `json:"reason,omitempty"`
-	Ref    string `json:"ref,omitempty"`
-}
-
-// Revision is one applied config, as sent.
+// Revision is one applied config returned by GET /config or GET /revisions/{n}.
 type Revision struct {
 	Revision  int64           `json:"revision"`
 	CreatedAt string          `json:"created_at"`
@@ -206,8 +91,12 @@ func (e *ConfigError) Unwrap() error { return e.APIError }
 
 // DryRun is POST /apply?dry_run=true.
 func (c *Client) DryRun(body any) (*Plan, error) {
+	return c.DryRunContext(context.Background(), body)
+}
+
+func (c *Client) DryRunContext(ctx context.Context, body any) (*Plan, error) {
 	var plan Plan
-	if err := c.do(http.MethodPost, "/apply?dry_run=true", body, &plan); err != nil {
+	if err := c.do(ctx, http.MethodPost, "/apply?dry_run=true", body, &plan); err != nil {
 		return nil, err
 	}
 	return &plan, nil
@@ -220,6 +109,10 @@ func (c *Client) ApplyConfig(body any) (*Applied, error) {
 
 // ApplyConfigWithOptions is POST /apply with optional change attribution headers.
 func (c *Client) ApplyConfigWithOptions(body any, opts ApplyOptions) (*Applied, error) {
+	return c.ApplyConfigContext(context.Background(), body, opts)
+}
+
+func (c *Client) ApplyConfigContext(ctx context.Context, body any, opts ApplyOptions) (*Applied, error) {
 	headers := map[string]string{}
 	if opts.Reason != "" {
 		headers["X-Plat5-Change-Reason"] = opts.Reason
@@ -228,7 +121,7 @@ func (c *Client) ApplyConfigWithOptions(body any, opts ApplyOptions) (*Applied, 
 		headers["X-Plat5-Change-Ref"] = opts.Ref
 	}
 	var out Applied
-	if err := c.doWithHeaders(http.MethodPost, "/apply", body, headers, true, &out); err != nil {
+	if err := c.doWithHeaders(ctx, http.MethodPost, "/apply", body, headers, true, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -237,7 +130,7 @@ func (c *Client) ApplyConfigWithOptions(body any, opts ApplyOptions) (*Applied, 
 // AuthInfo is GET /auth/info (public, unauthenticated).
 func (c *Client) AuthInfo() (*AuthInfo, error) {
 	var out AuthInfo
-	if err := c.doWithHeaders(http.MethodGet, "/auth/info", nil, nil, false, &out); err != nil {
+	if err := c.doWithHeaders(context.Background(), http.MethodGet, "/auth/info", nil, nil, false, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -246,7 +139,7 @@ func (c *Client) AuthInfo() (*AuthInfo, error) {
 // WhoAmI is GET /auth/whoami.
 func (c *Client) WhoAmI() (*WhoAmI, error) {
 	var out WhoAmI
-	if err := c.do(http.MethodGet, "/auth/whoami", nil, &out); err != nil {
+	if err := c.do(context.Background(), http.MethodGet, "/auth/whoami", nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -259,7 +152,7 @@ func (c *Client) GetRevision(n int64) (*Revision, error) {
 		path = "/revisions/" + strconv.FormatInt(n, 10)
 	}
 	var out Revision
-	if err := c.do(http.MethodGet, path, nil, &out); err != nil {
+	if err := c.do(context.Background(), http.MethodGet, path, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -289,17 +182,17 @@ type Refusal struct {
 // Status is GET /status.
 func (c *Client) Status() (*Status, error) {
 	var out Status
-	if err := c.do(http.MethodGet, "/status", nil, &out); err != nil {
+	if err := c.do(context.Background(), http.MethodGet, "/status", nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
-func (c *Client) do(method, path string, body, out any) error {
-	return c.doWithHeaders(method, path, body, nil, true, out)
+func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
+	return c.doWithHeaders(ctx, method, path, body, nil, true, out)
 }
 
-func (c *Client) doWithHeaders(method, path string, body any, headers map[string]string, sendAuth bool, out any) error {
+func (c *Client) doWithHeaders(ctx context.Context, method, path string, body any, headers map[string]string, sendAuth bool, out any) error {
 	var reader io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -308,7 +201,7 @@ func (c *Client) doWithHeaders(method, path string, body any, headers map[string
 		}
 		reader = bytes.NewReader(data)
 	}
-	req, err := http.NewRequest(method, c.BaseURL+path, reader)
+	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, reader)
 	if err != nil {
 		return err
 	}
@@ -321,12 +214,21 @@ func (c *Client) doWithHeaders(method, path string, body any, headers map[string
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return fmt.Errorf("control plane at %s: %w", c.BaseURL, err)
+		return c.wrapTransportErr(err)
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return fmt.Errorf("read %s %s response: %w", method, path, err)
+	}
+	if len(data) > maxResponseBytes {
+		return fmt.Errorf("%s %s response exceeded %d bytes", method, path, maxResponseBytes)
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return fmt.Errorf("%s %s returned unexpected HTTP redirect (%d)", method, path, resp.StatusCode)
+	}
 	if resp.StatusCode >= 400 {
 		return configErr(resp.StatusCode, data)
 	}

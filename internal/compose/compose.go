@@ -2,7 +2,10 @@
 package compose
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -16,19 +19,26 @@ import (
 
 // Runner runs docker compose for one project.
 type Runner struct {
+	// Context cancels in-flight compose invocations (defaults to context.Background()).
+	Context context.Context
 	// Dir is the project directory: relative paths in Files resolve against it.
 	Dir         string
 	ProjectName string
 	// Files are compose files, in merge order. Empty: the directory's default file.
 	Files []string
-	// Env is applied to every invocation, over the process environment. Compose
-	// interpolates the files on every command (ps, logs, down too), so everything
-	// the files need belongs here.
+	// Env is applied to every invocation, over the process environment.
 	Env []string
 	// Quiet sends output nowhere; for probes.
 	Quiet bool
 	// Output, when set, takes stdout and stderr in place of the terminal.
 	Output io.Writer
+}
+
+func (r Runner) ctx() context.Context {
+	if r.Context != nil {
+		return r.Context
+	}
+	return context.Background()
 }
 
 func (r Runner) args(args ...string) []string {
@@ -46,7 +56,7 @@ func (r Runner) args(args ...string) []string {
 }
 
 func (r Runner) cmd(args ...string) *exec.Cmd {
-	c := exec.Command("docker", r.args(args...)...)
+	c := exec.CommandContext(r.ctx(), "docker", r.args(args...)...)
 	c.Dir = r.Dir
 	switch {
 	case r.Quiet:
@@ -96,15 +106,11 @@ func overlayEnv(base, overlay []string) []string {
 
 // UpOptions are docker compose up flags.
 type UpOptions struct {
-	Build   bool
-	NoBuild bool
-	// Wait returns once every service is running and healthy, and one-shot
-	// services have exited 0. Zero: don't wait.
-	Wait time.Duration
-	// RemoveOrphans removes services no longer in Files (a module turned off).
+	Build         bool
+	NoBuild       bool
+	Wait          time.Duration
 	RemoveOrphans bool
-	// Services is the services to run. Empty: all of them.
-	Services []string
+	Services      []string
 }
 
 func (r Runner) upArgs(o UpOptions) []string {
@@ -115,12 +121,20 @@ func (r Runner) upArgs(o UpOptions) []string {
 		args = append(args, "--no-build")
 	}
 	if o.Wait > 0 {
-		args = append(args, "--wait", "--wait-timeout", strconv.Itoa(int(o.Wait.Seconds())))
+		secs := int(o.Wait.Seconds())
+		if secs < 1 {
+			secs = 1
+		}
+		args = append(args, "--wait", "--wait-timeout", strconv.Itoa(secs))
 	}
 	if o.RemoveOrphans {
 		args = append(args, "--remove-orphans")
 	}
-	return append(args, o.Services...)
+	if len(o.Services) > 0 {
+		args = append(args, "--")
+		args = append(args, o.Services...)
+	}
+	return args
 }
 
 // Up runs docker compose up -d.
@@ -128,18 +142,35 @@ func (r Runner) Up(o UpOptions) error {
 	return run(r.cmd(r.upArgs(o)...))
 }
 
-// Remove stops and removes services' containers. Their volumes are kept.
+// Remove stops and removes the named services' containers. Their volumes are kept.
+// Passing no services is a safe no-op.
 func (r Runner) Remove(services ...string) error {
-	return run(r.cmd(append([]string{"rm", "--stop", "--force"}, services...)...))
+	if len(services) == 0 {
+		return nil
+	}
+	args := append([]string{"rm", "--stop", "--force", "--"}, services...)
+	return run(r.cmd(args...))
+}
+
+func outputWithStderr(c *exec.Cmd, label string) ([]byte, error) {
+	c.Stdout = nil
+	c.Stderr = nil
+	out, err := c.Output()
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && len(ee.Stderr) > 0 {
+			return nil, fmt.Errorf("%s: %s", label, strings.TrimSpace(string(ee.Stderr)))
+		}
+		return nil, fmt.Errorf("%s: %w", label, err)
+	}
+	return out, nil
 }
 
 // MissingImages is the images the project pulls (not builds) that aren't local yet.
 func (r Runner) MissingImages() ([]string, error) {
-	c := r.cmd("config", "--format", "json")
-	c.Stdout, c.Stderr = nil, nil
-	out, err := c.Output()
+	out, err := outputWithStderr(r.cmd("config", "--format", "json"), "docker compose config")
 	if err != nil {
-		return nil, fmt.Errorf("docker compose config: %w", err)
+		return nil, err
 	}
 	var cfg struct {
 		Services map[string]struct {
@@ -153,11 +184,13 @@ func (r Runner) MissingImages() ([]string, error) {
 	seen := map[string]bool{}
 	var missing []string
 	for _, svc := range cfg.Services {
-		if svc.Image == "" || len(svc.Build) > 0 || seen[svc.Image] {
+		trimmedBuild := bytes.TrimSpace(svc.Build)
+		hasBuild := len(trimmedBuild) > 0 && !bytes.Equal(trimmedBuild, []byte("null"))
+		if svc.Image == "" || hasBuild || seen[svc.Image] {
 			continue
 		}
 		seen[svc.Image] = true
-		if exec.Command("docker", "image", "inspect", svc.Image).Run() != nil {
+		if exec.CommandContext(r.ctx(), "docker", "image", "inspect", "--", svc.Image).Run() != nil {
 			missing = append(missing, svc.Image)
 		}
 	}
@@ -180,25 +213,60 @@ func (r Runner) DownVolumes() error {
 	return run(r.cmd("down", "--remove-orphans", "--volumes"))
 }
 
+// RemoveProjectVolumes removes any leftover Docker volumes labeled with
+// com.docker.compose.project=<project> (e.g. volumes created by modules that
+// were later disabled in plat5.local.yml before running `plat5 reset`).
+func RemoveProjectVolumes(ctx context.Context, project string) error {
+	if project == "" {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	out, err := exec.CommandContext(ctx, "docker", "volume", "ls", "-q", "--filter", "label=com.docker.compose.project="+project).Output()
+	if err != nil {
+		return fmt.Errorf("list docker volumes for %s: %w", project, err)
+	}
+	var vols []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if v := strings.TrimSpace(line); v != "" {
+			vols = append(vols, v)
+		}
+	}
+	if len(vols) == 0 {
+		return nil
+	}
+	args := append([]string{"volume", "rm", "--"}, vols...)
+	c := exec.CommandContext(ctx, "docker", args...)
+	if rmOut, err := c.CombinedOutput(); err != nil {
+		return fmt.Errorf("remove docker volumes for %s: %s (%w)", project, strings.TrimSpace(string(rmOut)), err)
+	}
+	return nil
+}
+
 // Logs runs docker compose logs.
 func (r Runner) Logs(follow bool, services ...string) error {
 	args := []string{"logs"}
 	if follow {
 		args = append(args, "-f")
 	}
-	return run(r.cmd(append(args, services...)...))
+	if len(services) > 0 {
+		args = append(args, "--")
+		args = append(args, services...)
+	}
+	return run(r.cmd(args...))
 }
 
-// Ps returns docker compose ps as a table.
+// Ps returns docker compose ps stdout as a table (without mixing compose warnings from stderr).
 func (r Runner) Ps() (string, error) {
-	c := r.cmd("ps", "-a", "--format", "table {{.Service}}\t{{.Status}}\t{{.Ports}}")
-	c.Stdout, c.Stderr = nil, nil
-	out, err := c.CombinedOutput()
-	return string(out), err
+	out, err := outputWithStderr(r.cmd("ps", "-a", "--format", "table {{.Service}}\t{{.Status}}\t{{.Ports}}"), "docker compose ps")
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
 }
 
 // Running reports whether the project has a running container.
-// It needs no compose files: compose finds the project by its labels.
 func Running(project string) bool {
 	if project == "" {
 		return false
@@ -223,11 +291,9 @@ func PublishedPorts(project string) map[int]bool {
 // ServiceNetworks is each service in the project's files, with the networks it
 // is on, from docker compose config. Nothing has to be running.
 func (r Runner) ServiceNetworks() (map[string][]string, error) {
-	c := r.cmd("config", "--format", "json")
-	c.Stdout, c.Stderr = nil, nil
-	out, err := c.Output()
+	out, err := outputWithStderr(r.cmd("config", "--format", "json"), "docker compose config")
 	if err != nil {
-		return nil, fmt.Errorf("docker compose config: %w", err)
+		return nil, err
 	}
 	return parseConfigNetworks(out)
 }

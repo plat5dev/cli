@@ -5,10 +5,14 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/plat5dev/cli/internal/fsutil"
 )
 
 // DefaultEnvFile is the local secrets file loaded beside plat5.local.yml when present.
 const DefaultEnvFile = ".env.local"
+
+const maxEnvLineBytes = 1 << 20 // 1 MiB
 
 // LoadEnvFile parses a .env file (KEY=VALUE lines, comments, optional export
 // prefix, single- or double-quoted values).
@@ -21,6 +25,7 @@ func LoadEnvFile(path string) (map[string]string, error) {
 
 	out := map[string]string{}
 	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), maxEnvLineBytes)
 	lineNum := 0
 	for sc.Scan() {
 		lineNum++
@@ -28,15 +33,15 @@ func LoadEnvFile(path string) (map[string]string, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		if rest, ok := strings.CutPrefix(line, "export "); ok {
-			line = strings.TrimSpace(rest)
+		if rest, ok := trimExportPrefix(line); ok {
+			line = rest
 		}
 		key, raw, ok := strings.Cut(line, "=")
 		if !ok {
 			return nil, fmt.Errorf("%s:%d: expected KEY=VALUE", path, lineNum)
 		}
 		key = strings.TrimSpace(key)
-		if !isValidEnvKey(key) {
+		if !IsValidEnvKey(key) {
 			return nil, fmt.Errorf("%s:%d: invalid env key %q", path, lineNum, key)
 		}
 		val, err := parseEnvValue(raw)
@@ -51,7 +56,15 @@ func LoadEnvFile(path string) (map[string]string, error) {
 	return out, nil
 }
 
-func isValidEnvKey(k string) bool {
+func trimExportPrefix(line string) (string, bool) {
+	if len(line) > 6 && strings.HasPrefix(line, "export") && (line[6] == ' ' || line[6] == '\t') {
+		return strings.TrimSpace(line[6:]), true
+	}
+	return line, false
+}
+
+// IsValidEnvKey reports whether k is a valid POSIX shell variable name.
+func IsValidEnvKey(k string) bool {
 	if k == "" {
 		return false
 	}
@@ -75,6 +88,10 @@ func parseEnvValue(raw string) (string, error) {
 		if end < 0 {
 			return "", fmt.Errorf("unterminated single-quoted value")
 		}
+		rest := strings.TrimSpace(s[2+end:])
+		if rest != "" && !strings.HasPrefix(rest, "#") {
+			return "", fmt.Errorf("unexpected trailing characters after single-quoted value: %q", rest)
+		}
 		return s[1 : 1+end], nil
 	}
 	if s[0] == '"' {
@@ -90,7 +107,7 @@ func parseEnvValue(raw string) (string, error) {
 					b.WriteByte('\r')
 				case 't':
 					b.WriteByte('\t')
-				case '"', '\\':
+				case '"', '\\', '$':
 					b.WriteByte(c)
 				default:
 					b.WriteByte('\\')
@@ -104,6 +121,10 @@ func parseEnvValue(raw string) (string, error) {
 				continue
 			}
 			if c == '"' {
+				rest := strings.TrimSpace(s[i+1:])
+				if rest != "" && !strings.HasPrefix(rest, "#") {
+					return "", fmt.Errorf("unexpected trailing characters after double-quoted value: %q", rest)
+				}
 				return b.String(), nil
 			}
 			b.WriteByte(c)
@@ -117,6 +138,98 @@ func parseEnvValue(raw string) (string, error) {
 		}
 	}
 	return s, nil
+}
+
+// FormatEnvValue formats a value safely for a .env file, rejecting newlines and
+// NUL bytes and double-quoting values containing whitespace, quotes, #, $, or \.
+func FormatEnvValue(val string) (string, error) {
+	if strings.ContainsAny(val, "\r\n\x00") {
+		return "", fmt.Errorf("env value must not contain newlines or NUL bytes")
+	}
+	if val == "" {
+		return "", nil
+	}
+	needsQuote := strings.ContainsAny(val, " \t#\"'\\$`")
+	if !needsQuote {
+		return val, nil
+	}
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := 0; i < len(val); i++ {
+		switch val[i] {
+		case '\\', '"', '$':
+			b.WriteByte('\\')
+			b.WriteByte(val[i])
+		default:
+			b.WriteByte(val[i])
+		}
+	}
+	b.WriteByte('"')
+	return b.String(), nil
+}
+
+// MergeEnvFile updates existing (or new) .env file content with key=val entries,
+// rejecting newlines/invalid keys and quoting unsafe values.
+func MergeEnvFile(existing string, updates map[string]string, orderedKeys []string) (string, error) {
+	for _, k := range orderedKeys {
+		if !IsValidEnvKey(k) {
+			return "", fmt.Errorf("invalid env key %q", k)
+		}
+		if _, err := FormatEnvValue(updates[k]); err != nil {
+			return "", fmt.Errorf("%s: %w", k, err)
+		}
+	}
+	lines := strings.Split(strings.TrimRight(existing, "\n"), "\n")
+	if existing == "" {
+		lines = nil
+	}
+	written := map[string]bool{}
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		check := trimmed
+		if rest, ok := trimExportPrefix(check); ok {
+			check = rest
+		}
+		k, _, ok := strings.Cut(check, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		if v, want := updates[k]; want {
+			fv, err := FormatEnvValue(v)
+			if err != nil {
+				return "", fmt.Errorf("%s: %w", k, err)
+			}
+			lines[i] = k + "=" + fv
+			written[k] = true
+		}
+	}
+	for _, k := range orderedKeys {
+		if written[k] {
+			continue
+		}
+		fv, err := FormatEnvValue(updates[k])
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", k, err)
+		}
+		lines = append(lines, k+"="+fv)
+	}
+	if len(lines) == 0 {
+		return "", nil
+	}
+	return strings.Join(lines, "\n") + "\n", nil
+}
+
+// WriteEnvFileAtomic writes .env content atomically with mode 0600 and ensures
+// existing file permissions are tightened to 0600.
+func WriteEnvFileAtomic(path string, content []byte) error {
+	if err := fsutil.WriteFileAtomicWithDirMode(path, content, 0o600, 0o755); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o600)
 }
 
 // expandValue resolves ${VAR} and ${VAR:-default} expressions in s using process
@@ -134,24 +247,28 @@ func expandValue(field, s string, fileEnv map[string]string) (string, error) {
 		}
 		b.WriteString(s[i : i+idx])
 		start := i + idx + 2
-		end := strings.IndexByte(s[start:], '}')
+		end := findClosingBrace(s, start)
 		if end < 0 {
 			return "", fmt.Errorf("%s: unterminated ${...} expression in %q", field, s)
 		}
-		expr := s[start : start+end]
-		i = start + end + 1
+		expr := s[start:end]
+		i = end + 1
 
 		name, def, hasDefault := strings.Cut(expr, ":-")
 		name = strings.TrimSpace(name)
-		if !isValidEnvKey(name) {
+		if !IsValidEnvKey(name) {
 			return "", fmt.Errorf("%s: invalid env var %q in %q", field, name, s)
 		}
-		if v, ok := lookupEnv(name, fileEnv); ok && (v != "" || !hasDefault) {
+		if v, ok := LookupEnv(name, fileEnv); ok && (v != "" || !hasDefault) {
 			b.WriteString(v)
 			continue
 		}
 		if hasDefault {
-			b.WriteString(def)
+			expandedDef, err := expandValue(field, def, fileEnv)
+			if err != nil {
+				return "", err
+			}
+			b.WriteString(expandedDef)
 			continue
 		}
 		return "", fmt.Errorf("%s: unresolved env var ${%s} (set it in %s or your environment)", field, name, DefaultEnvFile)
@@ -159,7 +276,27 @@ func expandValue(field, s string, fileEnv map[string]string) (string, error) {
 	return b.String(), nil
 }
 
-func lookupEnv(name string, fileEnv map[string]string) (string, bool) {
+func findClosingBrace(s string, start int) int {
+	depth := 1
+	for i := start; i < len(s); i++ {
+		if s[i] == '$' && i+1 < len(s) && s[i+1] == '{' {
+			depth++
+			i++
+			continue
+		}
+		if s[i] == '}' {
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// LookupEnv resolves an environment variable with unified CLI precedence:
+// process environment first, then fileEnv (.env.local).
+func LookupEnv(name string, fileEnv map[string]string) (string, bool) {
 	if v, ok := os.LookupEnv(name); ok {
 		return v, true
 	}

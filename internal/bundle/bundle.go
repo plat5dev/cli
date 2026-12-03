@@ -40,7 +40,7 @@ const AlloyFile = "alloy.yml"
 // dashboard) is removed from the embedded subdirectories. destDir's top level
 // also holds what start generates, so it is left alone.
 func Materialize(destDir string) error {
-	if err := os.MkdirAll(destDir, 0o755); err != nil {
+	if err := os.MkdirAll(destDir, 0o700); err != nil {
 		return err
 	}
 	embedded := map[string]bool{}
@@ -55,7 +55,7 @@ func Materialize(destDir string) error {
 		embedded[rel] = true
 		target := filepath.Join(destDir, rel)
 		if d.IsDir() {
-			return os.MkdirAll(target, 0o755)
+			return os.MkdirAll(target, 0o700)
 		}
 		data, err := content.ReadFile(path)
 		if err != nil {

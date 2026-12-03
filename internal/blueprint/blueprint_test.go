@@ -252,7 +252,7 @@ func TestSecurityPathTraversalAndGlobalSecretScan(t *testing.T) {
 		Slot:    plugin.SlotCI,
 		Prompts: map[string]string{},
 	}
-	if _, err := Build(baseSpec, []*plugin.Plugin{evilTarget}, nil); err == nil || !strings.Contains(err.Error(), "escapes root") {
+	if _, err := Build(baseSpec, []*plugin.Plugin{evilTarget}, nil); err == nil || (!strings.Contains(err.Error(), "escapes root") && !strings.Contains(err.Error(), "must not traverse")) {
 		t.Fatalf("expected target path traversal error, got %v", err)
 	}
 
@@ -268,7 +268,7 @@ func TestSecurityPathTraversalAndGlobalSecretScan(t *testing.T) {
 		ServiceName: "evil",
 		Prompts:     map[string]string{},
 	}
-	if _, err := Build(baseSpec, []*plugin.Plugin{evilSvc}, nil); err == nil || !strings.Contains(err.Error(), "escapes root") {
+	if _, err := Build(baseSpec, []*plugin.Plugin{evilSvc}, nil); err == nil || (!strings.Contains(err.Error(), "escapes root") && !strings.Contains(err.Error(), "must not traverse")) {
 		t.Fatalf("expected service dest traversal error, got %v", err)
 	}
 

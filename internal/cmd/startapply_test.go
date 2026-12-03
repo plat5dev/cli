@@ -106,7 +106,7 @@ func TestApplyForStart(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := &fakeControlPlane{plan: tc.plan}
 			var out bytes.Buffer
-			err := applyForStart(f.server(t), cfg, &out)
+			err := applyForStart(t.Context(), f.server(t), cfg, &out)
 			if tc.err != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.err) {
 					t.Fatalf("want error containing %q, got %v", tc.err, err)
@@ -177,7 +177,7 @@ func TestCollectURLHosts(t *testing.T) {
 			"AUTHORIZER_URL":          "http://topaz:9393",
 			"OPERATOR_AUTHORIZER_URL": "http://cerbos:3592",
 		},
-		OtelEndpoint: "http://collector:4318",
+		OtelEndpoint: "collector:4318",
 	}
 	got := strings.Join(collectURLHosts(flat, cfg), ",")
 	want := "api,billing,cerbos,collector,dex,identity,keycloak,localhost,topaz"
@@ -189,7 +189,7 @@ func TestCollectURLHosts(t *testing.T) {
 func TestRootKinds(t *testing.T) {
 	flat := map[string]any{"kinds": map[string]any{
 		"organization": map[string]any{"path": "/orgs/{organization}"},
-		"service_area": map[string]any{"path": "/areas/{service_area}"},
+		"service_area": map[string]any{"parent": nil, "path": "/areas/{service_area}"},
 		"project":      map[string]any{"parent": "organization", "path": "/projects/{project}"},
 	}}
 	got := rootKinds(flat)

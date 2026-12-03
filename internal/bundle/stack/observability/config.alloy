@@ -1,7 +1,8 @@
-// Embedded by plat5 CLI. Alloy takes OTLP from Plat5 and your app, and reads every
-// container's logs from the Docker socket. It sends them to grafana/otel-lgtm (Loki,
-// Tempo, Prometheus, Grafana in one container). Exporters are env, so the same
-// config can point at Grafana Cloud:
+// Embedded by plat5 CLI. Alloy takes OTLP from Plat5 and your app, and collects
+// container logs strictly filtered to this project's Docker Compose stacks
+// (PLAT5_LOG_PROJECTS = "^(plat5-<id>|<id>|<id>-infra)$"). It sends them to
+// grafana/otel-lgtm (Loki, Tempo, Prometheus, Grafana in one container).
+// Exporters are env, so the same config can point at Grafana Cloud:
 //   LOKI_URL, TEMPO_ENDPOINT, MIMIR_PUSH_URL
 //   LOKI_USER / LOKI_TOKEN, TEMPO_USER / TEMPO_TOKEN, MIMIR_USER / MIMIR_TOKEN
 //   TEMPO_TLS_INSECURE=false for Cloud (default true for local)
@@ -87,7 +88,7 @@ prometheus.remote_write "mimir" {
   }
 }
 
-// --- Docker logs → Loki -----------------------------------------------------
+// --- Docker logs → Loki (scoped strictly to this Plat5 project) -------------
 
 discovery.docker "containers" {
   host = "unix:///var/run/docker.sock"
@@ -95,6 +96,13 @@ discovery.docker "containers" {
 
 discovery.relabel "docker_logs" {
   targets = discovery.docker.containers.targets
+
+  // Never collect logs from unrelated bystander containers on the Docker host (C4-2).
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    regex         = sys.env("PLAT5_LOG_PROJECTS")
+    action        = "keep"
+  }
 
   rule {
     source_labels = ["__meta_docker_container_name"]
@@ -150,12 +158,12 @@ loki.process "docker" {
 
     stage.json {
       expressions = {
-        level     = "level",
-        scope     = "scope",
-        message   = "message",
-        timestamp = "timestamp",
-        trace_id  = "trace_id",
-        span_id   = "span_id",
+        level      = "level",
+        message    = "message",
+        timestamp  = "timestamp",
+        trace_id   = "trace_id",
+        span_id    = "span_id",
+        request_id = "request_id",
       }
     }
 
@@ -167,15 +175,15 @@ loki.process "docker" {
     stage.labels {
       values = {
         level = "level",
-        scope = "scope",
       }
     }
 
-    // Correlate logs ↔ traces without exploding label cardinality.
+    // Correlate logs ↔ traces ↔ requests without exploding label cardinality.
     stage.structured_metadata {
       values = {
-        trace_id = "trace_id",
-        span_id  = "span_id",
+        trace_id   = "trace_id",
+        span_id    = "span_id",
+        request_id = "request_id",
       }
     }
   }

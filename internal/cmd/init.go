@@ -1,13 +1,13 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
-	"github.com/charmbracelet/huh"
 	"github.com/plat5dev/cli/internal/blueprint"
 	"github.com/plat5dev/cli/internal/config"
 	"github.com/plat5dev/cli/internal/plugin"
@@ -31,7 +31,7 @@ type initOptions struct {
 	observability      string
 	ci                 []string
 	deploy             []string
-	set                []string
+	prompts            promptSetFlags
 	registrySrc        string
 	ref                string
 	sourcesDir         string
@@ -40,6 +40,7 @@ type initOptions struct {
 	yes                bool
 	force              bool
 	dryRun             bool
+	verify             bool
 	noVerify           bool
 }
 
@@ -61,6 +62,10 @@ wizard, or pass flags directly to script any stack:
   plat5 init my-app --idp okta --authorizer cerbos --service go-fiber-service:orders -y
   plat5 init my-app --idp none --operator none --observability none -y
   plat5 init my-tasks-app --example tasks-saas -y
+
+Non-interactive runs without -y or selection flags fail fast instead of silently
+writing defaults. Passing -y implies --no-verify unless --verify is also set.
+For CI secrets, prefer --set-env key=ENV_VAR or --set-file key=/path over --set.
 
 Every optional layer accepts "none" to turn it off explicitly:
 
@@ -97,15 +102,16 @@ templates from sibling checkouts in that directory.`,
 	f.StringVar(&opts.observability, "observability", "", "Observability integration (local-lgtm, grafana-cloud, custom-otlp, or none)")
 	f.StringArrayVar(&opts.ci, "ci", nil, "CI workflow integration (repeatable, e.g. github-actions)")
 	f.StringArrayVar(&opts.deploy, "deploy", nil, "Deploy / overlay integration (repeatable, e.g. env-overlays)")
-	f.StringArrayVar(&opts.set, "set", nil, "Set an integration prompt value: plugin.key=value or slot.key=value (repeatable)")
+	opts.prompts.addFlags(cmd)
 	f.StringVar(&opts.registrySrc, "registry", "", "Override the default registry source (owner/repo or local dir)")
 	f.StringVar(&opts.ref, "ref", "", "Git ref of downloaded entries (default master)")
 	f.StringVar(&opts.sourcesDir, "sources", "", "Resolve first-party repos from sibling checkouts in this directory (plat5, auth, operator, registry, templates)")
 	f.StringVar(&opts.projectID, "project-id", "", "Project id written to plat5.local.yml (default: the directory's name)")
-	f.StringArrayVar(&opts.versions, "version", nil, "Pin an image: plat5=v0.22.0 (repeatable; default the latest tag)")
-	f.BoolVarP(&opts.yes, "yes", "y", false, "Don't prompt; use defaults and flags")
+	f.StringArrayVar(&opts.versions, "version", nil, "Pin an image: plat5=v0.23.1 (repeatable; default the latest tag)")
+	f.BoolVarP(&opts.yes, "yes", "y", false, "Don't prompt; use defaults and flags (implies --no-verify unless --verify is passed)")
 	f.BoolVar(&opts.force, "force", false, "Overwrite existing files")
 	f.BoolVar(&opts.dryRun, "dry-run", false, "Preview planned files without writing to disk")
+	f.BoolVar(&opts.verify, "verify", false, "Run live HTTP preflight checks even with -y (non-secret probes only)")
 	f.BoolVar(&opts.noVerify, "no-verify", false, "Skip live HTTP preflight checks (JWKS, OTLP) during setup")
 	return cmd
 }
@@ -114,7 +120,7 @@ func hasSelectionFlags(cmd *cobra.Command) bool {
 	for _, name := range []string{
 		"example", "service", "idp", "authorizer", "operator",
 		"operator-idp", "operator-authorizer", "customer-console", "operator-console",
-		"observability", "ci", "deploy", "set", "dry-run",
+		"observability", "ci", "deploy", "set", "set-env", "set-file", "dry-run",
 	} {
 		if cmd.Flags().Changed(name) {
 			return true
@@ -127,7 +133,7 @@ func hasLayerFlags(cmd *cobra.Command) bool {
 	for _, name := range []string{
 		"service", "idp", "authorizer", "operator",
 		"operator-idp", "operator-authorizer", "customer-console", "operator-console",
-		"observability", "ci", "deploy", "set",
+		"observability", "ci", "deploy", "set", "set-env", "set-file",
 	} {
 		if cmd.Flags().Changed(name) {
 			return true
@@ -136,35 +142,23 @@ func hasLayerFlags(cmd *cobra.Command) bool {
 	return false
 }
 
-func parseOperatorMode(raw string) (disabled bool, err error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", "enabled", "on", "true":
-		return false, nil
-	case "none", "off", "false":
-		return true, nil
-	default:
-		return false, fmt.Errorf("--operator %q: want enabled or none", raw)
-	}
-}
-
-func isNoneOrDisabled(s string) bool {
-	v := strings.ToLower(strings.TrimSpace(s))
-	return v == "" || v == "none" || v == "disabled"
-}
-
 func runInit(cmd *cobra.Command, args []string, opts *initOptions) error {
-	if opts.sourcesDir != "" {
-		abs, err := filepath.Abs(prompt.ExpandPath(opts.sourcesDir))
-		if err != nil {
-			return err
-		}
-		if fi, err := os.Stat(abs); err != nil || !fi.IsDir() {
-			return fmt.Errorf("--sources %s: no directory at %s", opts.sourcesDir, abs)
-		}
+	if opts.verify && opts.noVerify {
+		return errors.New("cannot combine --verify and --no-verify")
+	}
+
+	absSources, err := validateSourcesDir(opts.sourcesDir)
+	if err != nil {
+		return err
+	}
+
+	// Non-TTY fail-fast without -y or explicit selection flags (C4-5).
+	if !opts.yes && !prompt.Interactive() && !hasSelectionFlags(cmd) {
+		return errors.New("no interactive terminal: pass -y for a minimal project, or pass selection flags (e.g. --service, --example) with -y")
 	}
 
 	res := &registry.Resolver{
-		SourcesDir:       absIfSet(opts.sourcesDir),
+		SourcesDir:       absSources,
 		RegistryOverride: opts.registrySrc,
 		Ref:              opts.ref,
 	}
@@ -183,13 +177,17 @@ func runInit(cmd *cobra.Command, args []string, opts *initOptions) error {
 			ProjectID: opts.projectID,
 			NoVerify:  opts.noVerify,
 		})
+		if errors.Is(err, wizard.ErrCancelled) {
+			fmt.Println("Cancelled.")
+			return nil
+		}
 		if err != nil {
 			return err
 		}
 		if wres.Example != "" {
-			return executeExampleInit(res, opts, wres.Dir, wres.Example)
+			return executeExampleInit(res, opts, absSources, wres.Dir, wres.Example)
 		}
-		return executeBlueprintInit(res, opts, wres.Dir, wres.Slots, wres.NoOperator)
+		return executeBlueprintInit(cmd.Context(), res, opts, absSources, wres.Dir, wres.Slots, wres.NoOperator)
 	}
 
 	dir := "."
@@ -201,7 +199,7 @@ func runInit(cmd *cobra.Command, args []string, opts *initOptions) error {
 		if hasLayerFlags(cmd) {
 			return errors.New("--example copies a standalone project and cannot be combined with integration or template flags (edit the copied project or run `plat5 add` after init)")
 		}
-		return executeExampleInit(res, opts, dir, opts.example)
+		return executeExampleInit(res, opts, absSources, dir, opts.example)
 	}
 
 	noOperator, err := parseOperatorMode(opts.operator)
@@ -252,10 +250,10 @@ func runInit(cmd *cobra.Command, args []string, opts *initOptions) error {
 		slots[plugin.SlotDeploy] = append([]string(nil), opts.deploy...)
 	}
 
-	return executeBlueprintInit(res, opts, dir, slots, noOperator)
+	return executeBlueprintInit(cmd.Context(), res, opts, absSources, dir, slots, noOperator)
 }
 
-func executeExampleInit(res *registry.Resolver, opts *initOptions, dir, exampleRef string) error {
+func executeExampleInit(res *registry.Resolver, opts *initOptions, absSources, dir, exampleRef string) error {
 	absDir, err := filepath.Abs(prompt.ExpandPath(dir))
 	if err != nil {
 		return err
@@ -300,8 +298,8 @@ func executeExampleInit(res *registry.Resolver, opts *initOptions, dir, exampleR
 	}
 
 	sources := map[string]string{}
-	if opts.sourcesDir != "" {
-		sources = sourcesFrom(absIfSet(opts.sourcesDir))
+	if absSources != "" {
+		sources = sourcesFrom(absSources)
 	}
 	versionPins := map[string]string{}
 	if err := parsePairs("--version", opts.versions, config.Sources, versionPins); err != nil {
@@ -324,6 +322,7 @@ func executeExampleInit(res *registry.Resolver, opts *initOptions, dir, exampleR
 	if opts.dryRun {
 		fmt.Printf("Plan for %s (example %s):\n", projectID, exampleRef)
 		fmt.Print(plan.FormatDryRun())
+		printPlanWarnings(plan.Warnings)
 		fmt.Printf("\nReproduce:\n  %s\n", plan.ReproduceCmd)
 		return nil
 	}
@@ -339,6 +338,7 @@ func executeExampleInit(res *registry.Resolver, opts *initOptions, dir, exampleR
 	for _, rel := range written {
 		fmt.Println("  wrote", rel)
 	}
+	printPlanWarnings(plan.Warnings)
 	fmt.Printf("\nReproduce this setup:\n  %s\n", plan.ReproduceCmd)
 	fmt.Println("\nNext:")
 	if wd, _ := os.Getwd(); filepath.Clean(wd) != filepath.Clean(absDir) {
@@ -348,7 +348,7 @@ func executeExampleInit(res *registry.Resolver, opts *initOptions, dir, exampleR
 	return nil
 }
 
-func executeBlueprintInit(res *registry.Resolver, opts *initOptions, dir string, explicitSlots map[string][]string, noOperator bool) error {
+func executeBlueprintInit(ctx context.Context, res *registry.Resolver, opts *initOptions, absSources, dir string, explicitSlots map[string][]string, noOperator bool) error {
 	absDir, err := filepath.Abs(prompt.ExpandPath(dir))
 	if err != nil {
 		return err
@@ -387,57 +387,34 @@ func executeBlueprintInit(res *registry.Resolver, opts *initOptions, dir string,
 	noObservability := slotIsNone(plugin.SlotObservability)
 	noOperatorAuth := !noOperator && slotIsNone(plugin.SlotOperatorIdP)
 
-	// Resolve all selected plugins.
-	var plugins []*plugin.Plugin
+	plugins, selectedRefs, err := resolveSlots(res, slots)
+	if err != nil {
+		return err
+	}
 	defer func() {
 		for _, p := range plugins {
 			p.Close()
 		}
 	}()
-	selectedRefs := map[string][]string{}
-	for slot, refs := range slots {
-		for _, rawRef := range refs {
-			rawRef = strings.TrimSpace(rawRef)
-			if rawRef == "" || strings.EqualFold(rawRef, "none") || (slot == plugin.SlotOperatorAuthorizer && strings.EqualFold(rawRef, "disabled")) {
-				if strings.EqualFold(rawRef, "none") && (slot == plugin.SlotIdP || slot == plugin.SlotObservability || slot == plugin.SlotOperatorIdP || slot == plugin.SlotCustomerConsole || slot == plugin.SlotOperatorConsole || slot == plugin.SlotOperatorAuthorizer) {
-					selectedRefs[slot] = append(selectedRefs[slot], "none")
-				}
-				continue
-			}
-			ref, asName := rawRef, ""
-			if slot == plugin.SlotService && !strings.Contains(rawRef, "://") && !registry.IsGitSource(rawRef) {
-				if before, after, ok := strings.Cut(rawRef, ":"); ok && after != "" {
-					ref, asName = before, after
-				}
-			}
-			p, err := res.Resolve(ref)
-			if err != nil {
-				return fmt.Errorf("--%s %s: %w", slot, rawRef, err)
-			}
-			if !plugin.AllowsSlot(p.Manifest.Type, slot) {
-				p.Close()
-				return fmt.Errorf("--%s %s: plugin type %s cannot fill slot %s", slot, rawRef, p.Manifest.Type, slot)
-			}
-			p.Slot = slot
-			if asName != "" {
-				p.ServiceName = asName
-			}
-			plugins = append(plugins, p)
-			selectedRefs[slot] = append(selectedRefs[slot], rawRef)
-		}
-	}
 
-	if err := applyPromptFlags(plugins, opts.set); err != nil {
+	locked, err := applyAllPromptFlags(plugins, opts.prompts)
+	if err != nil {
 		return err
 	}
-	if !opts.yes && prompt.Interactive() {
-		if err := collectPromptsAndVerify(plugins, opts.noVerify); err != nil {
-			return err
-		}
+	if err := collectPromptsAndVerify(ctx, plugins, promptVerifyOptions{
+		yes:      opts.yes,
+		dryRun:   opts.dryRun,
+		verify:   opts.verify,
+		noVerify: opts.noVerify,
+		locked:   locked,
+	}); errors.Is(err, wizard.ErrCancelled) {
+		fmt.Println("Cancelled.")
+		return nil
+	} else if err != nil {
+		return err
 	}
 
 	// Determine which core images are actually needed so we don't fetch unused tags.
-	// An IdP plugin replaces local Plat5 Auth when its local fragment sets idp: or modules.auth: false.
 	customerUsesLocalAuth := !noAuth
 	operatorUsesLocalAuth := !noOperator && !noOperatorAuth
 	for _, p := range plugins {
@@ -450,8 +427,8 @@ func executeBlueprintInit(res *registry.Resolver, opts *initOptions, dir string,
 	}
 
 	sources := map[string]string{}
-	if opts.sourcesDir != "" {
-		sources = sourcesFrom(absIfSet(opts.sourcesDir))
+	if absSources != "" {
+		sources = sourcesFrom(absSources)
 	}
 	versionPins := map[string]string{}
 	if err := parsePairs("--version", opts.versions, config.Sources, versionPins); err != nil {
@@ -480,6 +457,7 @@ func executeBlueprintInit(res *registry.Resolver, opts *initOptions, dir string,
 	if opts.dryRun {
 		fmt.Printf("Plan for %s:\n", projectID)
 		fmt.Print(plan.FormatDryRun())
+		printPlanWarnings(plan.Warnings)
 		fmt.Printf("\nReproduce:\n  %s\n", plan.ReproduceCmd)
 		return nil
 	}
@@ -495,6 +473,7 @@ func executeBlueprintInit(res *registry.Resolver, opts *initOptions, dir string,
 	for _, rel := range written {
 		fmt.Println("  wrote", rel)
 	}
+	printPlanWarnings(plan.Warnings)
 	fmt.Printf("\nReproduce this setup:\n  %s\n", plan.ReproduceCmd)
 	fmt.Println("\nNext:")
 	if wd, _ := os.Getwd(); filepath.Clean(wd) != filepath.Clean(absDir) {
@@ -505,6 +484,12 @@ func executeBlueprintInit(res *registry.Resolver, opts *initOptions, dir string,
 		fmt.Println("  " + n)
 	}
 	return nil
+}
+
+func printPlanWarnings(warnings []string) {
+	for _, w := range warnings {
+		fmt.Println("  warning:", w)
+	}
 }
 
 // initProjectIDFor validates --project-id or derives one from dir's basename.
@@ -583,69 +568,7 @@ func resolveVersions(pins, sources map[string]string, needAuth, needOperator boo
 	return out, nil
 }
 
-// collectPromptsAndVerify interactively collects missing prompts per plugin and
-// runs any declarative HTTP verify probe with retry support.
-func collectPromptsAndVerify(plugins []*plugin.Plugin, noVerify bool) error {
-	for _, p := range plugins {
-		if len(p.Manifest.Prompts) == 0 && p.Manifest.Verify == nil {
-			continue
-		}
-		for {
-			if err := collectMissingPrompts([]*plugin.Plugin{p}); err != nil {
-				return err
-			}
-			if noVerify || p.Manifest.Verify == nil {
-				break
-			}
-			_, action, err := wizard.RunVerifySpinner(p, nil)
-			if err != nil {
-				return err
-			}
-			switch action {
-			case wizard.VerifyCancel:
-				return errors.New("cancelled")
-			case wizard.VerifyRetryEdit:
-				p.Prompts = map[string]string{}
-				continue
-			default:
-				// VerifyContinue
-			}
-			break
-		}
-	}
-	return nil
-}
-
-func runForm(fields []huh.Field) error {
-	if len(fields) == 0 {
-		return nil
-	}
-	err := huh.NewForm(huh.NewGroup(fields...)).Run()
-	if errors.Is(err, huh.ErrUserAborted) {
-		return errors.New("cancelled")
-	}
-	if err != nil && strings.Contains(err.Error(), "TTY") {
-		return errors.New("no terminal to ask on: pass -y with flags or --example")
-	}
-	return err
-}
-
 func mustGetwd() string {
 	wd, _ := os.Getwd()
 	return wd
-}
-
-func pluginDisablesLocalAuth(p *plugin.Plugin) bool {
-	if p == nil {
-		return false
-	}
-	if _, hasIdPConfig := p.Manifest.Fragments.Local["idp_config"]; hasIdPConfig {
-		return true
-	}
-	if mods, ok := p.Manifest.Fragments.Local["modules"].(map[string]any); ok {
-		if v, ok := mods["auth"].(bool); ok && !v {
-			return true
-		}
-	}
-	return false
 }

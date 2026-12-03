@@ -11,7 +11,7 @@ import (
 )
 
 // startLog is where plat5 start sends docker compose's output: the terminal
-// with --verbose, otherwise start.log in the stack dir, shown on failure.
+// with --verbose, otherwise start.log (0600) in the 0700 stack dir, shown on failure.
 type startLog struct {
 	w    io.Writer // nil: the terminal
 	file *os.File
@@ -21,10 +21,11 @@ func newStartLog(dir string, verbose bool) (*startLog, error) {
 	if verbose {
 		return &startLog{}, nil
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	f, err := os.Create(filepath.Join(dir, "start.log"))
+	_ = os.Chmod(dir, 0o700)
+	f, err := os.OpenFile(filepath.Join(dir, "start.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return nil, err
 	}

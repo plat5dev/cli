@@ -21,17 +21,18 @@ services:
     labels:
       service.name: auth
       service.namespace: auth
-      metrics.port: "5001"
     ports:
-      - "${AUTH_PORT:?}:5000"
+      - "${PLAT5_BIND_HOST:-127.0.0.1}:${AUTH_PORT:?}:5000"
     environment:
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
+      OTEL_METRIC_EXPORT_INTERVAL: "10000"
       DATABASE_URL: postgres://auth_app:auth_app@postgres:5432/auth?sslmode=disable
       INTERNAL_PORT: 5001
       # Token iss: the origin the browser signs in at, which the gateway checks.
       PUBLIC_ISSUER_URL: http://localhost:${AUTH_PORT:?}
       AUTH_DISPLAY_NAME: ${AUTH_DISPLAY_NAME:?}
-      AUTH_ALLOWED_CLIENTS: ${AUTH_CLIENTS:?}
+      AUTH_ALLOWED_CLIENTS: ${AUTH_CLIENTS:-}
       AUTH_ALLOWED_REDIRECT_URIS: ${AUTH_REDIRECT_URIS:-}
       AUTH_ALLOWED_ORIGINS: ${AUTH_ORIGINS:-}
       AUTH_DEV_MODE: "true"
@@ -44,7 +45,7 @@ services:
       auth-migrate:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:5001/health/ready"]
+      test: ["CMD", "/usr/local/bin/auth", "healthcheck"]
       interval: 2s
       timeout: 5s
       retries: 60
