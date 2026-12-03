@@ -144,12 +144,12 @@ var opSigns = map[string]string{"add": "+", "change": "~", "remove": "-"}
 // the same way, blocked lines with what's in the way, then the summary.
 func printPlan(w io.Writer, p *controlplane.Plan) {
 	if p.IsEmpty() {
-		fmt.Fprintf(w, "No changes. The deployment at revision %d matches the config.\n", p.Revision)
+		_, _ = fmt.Fprintf(w, "No changes. The deployment at revision %d matches the config.\n", p.Revision)
 		return
 	}
-	fmt.Fprintf(w, "Plan against revision %d:\n", p.Revision)
+	_, _ = fmt.Fprintf(w, "Plan against revision %d:\n", p.Revision)
 	for _, c := range p.Changes {
-		fmt.Fprintln(w)
+		_, _ = fmt.Fprintln(w)
 		what := string(c.What)
 		head := what
 		if c.Name != "" && c.Name != what {
@@ -165,18 +165,18 @@ func printPlan(w io.Writer, p *controlplane.Plan) {
 			if len(c.Blocked.InTheWay.Sample) > 0 {
 				note += ", e.g. " + strings.Join(c.Blocked.InTheWay.Sample, ", ")
 			}
-			fmt.Fprintln(w, "      "+note)
+			_, _ = fmt.Fprintln(w, "      "+note)
 		}
 		for _, r := range c.Routes {
 			printEntry(w, "      ", opSigns[string(r.Op)], r.Method+" "+r.Path, r.Before, r.After)
 		}
 	}
 	s := p.Summary
-	fmt.Fprintf(w, "\nPlan: %d to add, %d to change, %d to remove.", s.Add, s.Change, s.Remove)
+	_, _ = fmt.Fprintf(w, "\nPlan: %d to add, %d to change, %d to remove.", s.Add, s.Change, s.Remove)
 	if s.Blocked > 0 {
-		fmt.Fprintf(w, " %d blocked: nothing can apply until it's cleared.", s.Blocked)
+		_, _ = fmt.Fprintf(w, " %d blocked: nothing can apply until it's cleared.", s.Blocked)
 	}
-	fmt.Fprintln(w)
+	_, _ = fmt.Fprintln(w)
 }
 
 // printEntry writes one plan line or route: its sign and head, then each field
@@ -188,10 +188,10 @@ func printEntry(w io.Writer, indent, sign, head string, before, after json.RawMe
 	af, aObj := objectFields(after)
 	bf, af = setFields(bf), setFields(af)
 	if (len(before) > 0 && !bObj) || (len(after) > 0 && !aObj) {
-		fmt.Fprintf(w, "%s%s %s: %s\n", indent, sign, head, beforeAfter(before, after))
+		_, _ = fmt.Fprintf(w, "%s%s %s: %s\n", indent, sign, head, beforeAfter(before, after))
 		return
 	}
-	fmt.Fprintf(w, "%s%s %s\n", indent, sign, head)
+	_, _ = fmt.Fprintf(w, "%s%s %s\n", indent, sign, head)
 	inAfter := map[string]json.RawMessage{}
 	for _, f := range af {
 		inAfter[f.key] = f.raw
@@ -200,14 +200,14 @@ func printEntry(w io.Writer, indent, sign, head string, before, after json.RawMe
 	for _, f := range bf {
 		inBefore[f.key] = true
 		if a, ok := inAfter[f.key]; ok {
-			fmt.Fprintf(w, "%s    ~ %s: %s\n", indent, f.key, beforeAfter(f.raw, a))
+			_, _ = fmt.Fprintf(w, "%s    ~ %s: %s\n", indent, f.key, beforeAfter(f.raw, a))
 		} else {
-			fmt.Fprintf(w, "%s    - %s: %s\n", indent, f.key, formatValue(f.raw))
+			_, _ = fmt.Fprintf(w, "%s    - %s: %s\n", indent, f.key, formatValue(f.raw))
 		}
 	}
 	for _, f := range af {
 		if !inBefore[f.key] {
-			fmt.Fprintf(w, "%s    + %s: %s\n", indent, f.key, formatValue(f.raw))
+			_, _ = fmt.Fprintf(w, "%s    + %s: %s\n", indent, f.key, formatValue(f.raw))
 		}
 	}
 }

@@ -98,10 +98,10 @@ func printRoutes(w io.Writer, services map[string]controlplane.Service) {
 	}
 	for i, n := range names {
 		if i > 0 {
-			fmt.Fprintln(w)
+			_, _ = fmt.Fprintln(w)
 		}
 		s := services[n]
-		fmt.Fprintf(w, "%s  %s\n", n, s.URL)
+		_, _ = fmt.Fprintf(w, "%s  %s\n", n, s.URL)
 		for _, r := range s.Routes {
 			perms := ""
 			if r.Permissions != nil {
@@ -114,7 +114,7 @@ func printRoutes(w io.Writer, services map[string]controlplane.Service) {
 				perms += r.Resource.String()
 			}
 			line := fmt.Sprintf("  %-*s  %-*s  %-*s  %-*s  %s", width[0], r.Method, width[1], r.Path, width[2], r.Scope, width[3], r.Upstream, perms)
-			fmt.Fprintln(w, strings.TrimRight(line, " "))
+			_, _ = fmt.Fprintln(w, strings.TrimRight(line, " "))
 		}
 	}
 }

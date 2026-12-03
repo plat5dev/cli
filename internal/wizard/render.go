@@ -130,7 +130,7 @@ func (m Model) renderMain() string {
 		} else if c.Disabled {
 			label = styleDim.Render(label)
 		}
-		b.WriteString(fmt.Sprintf("%s%s%s %s\n", cursor, box, label, styleDim.Render(c.Description)))
+		fmt.Fprintf(&b, "%s%s%s %s\n", cursor, box, label, styleDim.Render(c.Description))
 	}
 	if end < len(visible) {
 		b.WriteString(styleDim.Render(fmt.Sprintf("  ↓ %d more\n", len(visible)-end)))

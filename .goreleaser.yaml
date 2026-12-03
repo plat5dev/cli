@@ -5,7 +5,9 @@ project_name: plat5
 
 before:
   hooks:
-    - go test ./...
+    - cmd: go test ./...
+      env:
+        - CI=false
 
 builds:
   - id: plat5

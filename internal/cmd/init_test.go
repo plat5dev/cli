@@ -444,14 +444,8 @@ func captureStdout(t *testing.T, f func()) string {
 	old := os.Stdout
 	os.Stdout = w
 	f()
-	w.Close()
+	_ = w.Close()
 	os.Stdout = old
 	data, _ := io.ReadAll(r)
 	return string(data)
-}
-
-func samePath(a, b string) bool {
-	ra, errA := filepath.EvalSymlinks(a)
-	rb, errB := filepath.EvalSymlinks(b)
-	return errA == nil && errB == nil && ra == rb
 }

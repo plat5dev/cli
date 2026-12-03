@@ -143,7 +143,7 @@ func TestLoginPKCEFlow(t *testing.T) {
 			go func() {
 				resp, err := http.Get(cb)
 				if err == nil {
-					resp.Body.Close()
+					_ = resp.Body.Close()
 				}
 			}()
 			return nil

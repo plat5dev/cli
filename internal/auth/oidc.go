@@ -96,7 +96,7 @@ func Discover(ctx context.Context, client *http.Client, issuer string) (*Discove
 	if err != nil {
 		return nil, fmt.Errorf("oidc discovery %s: %w", u, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := readBoundedBody(resp.Body, maxOIDCBodyBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read oidc discovery %s: %w", u, err)
@@ -244,7 +244,7 @@ func LoginDeviceCode(ctx context.Context, p LoginParams) (*StoredCredential, err
 		return nil, fmt.Errorf("device authorization request: %w", err)
 	}
 	body, readErr := readBoundedBody(resp.Body, maxOIDCBodyBytes)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if readErr != nil {
 		return nil, fmt.Errorf("read device authorization response: %w", readErr)
 	}
@@ -273,9 +273,9 @@ func LoginDeviceCode(ctx context.Context, p LoginParams) (*StoredCredential, err
 		out = os.Stdout
 	}
 	if dev.VerificationURIComplete != "" {
-		fmt.Fprintf(out, "Visit this URL to sign in:\n  %s\n(code: %s)\n", dev.VerificationURIComplete, dev.UserCode)
+		_, _ = fmt.Fprintf(out, "Visit this URL to sign in:\n  %s\n(code: %s)\n", dev.VerificationURIComplete, dev.UserCode)
 	} else {
-		fmt.Fprintf(out, "Visit %s and enter code: %s\n", dev.VerificationURI, dev.UserCode)
+		_, _ = fmt.Fprintf(out, "Visit %s and enter code: %s\n", dev.VerificationURI, dev.UserCode)
 	}
 
 	interval := time.Duration(dev.Interval) * time.Second

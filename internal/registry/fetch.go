@@ -168,7 +168,7 @@ func (r *Resolver) fetchCachedIndex(name, rawURL string, forceRefresh bool) (Ind
 		}
 		return Index{}, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusNotModified {
 		if cachePath != "" {
@@ -180,12 +180,12 @@ func (r *Resolver) fetchCachedIndex(name, rawURL string, forceRefresh bool) (Ind
 			}
 		}
 		// Cache vanished or was corrupt on 304: re-fetch unconditionally without If-None-Match.
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		resp, err = doFetch(false)
 		if err != nil {
 			return Index{}, err
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 	}
 
 	if resp.StatusCode != http.StatusOK {
@@ -265,7 +265,7 @@ func (r *Resolver) fetchCachedArchive(display, archiveURL, wantSHA256 string) ([
 		}
 		return nil, fmt.Errorf("download %s: %w", display, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusNotModified {
 		if cachePath != "" {
@@ -278,12 +278,12 @@ func (r *Resolver) fetchCachedArchive(display, archiveURL, wantSHA256 string) ([
 				return data, nil
 			}
 		}
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		resp, err = doFetch(false)
 		if err != nil {
 			return nil, fmt.Errorf("download %s: %w", display, err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 	}
 
 	if resp.StatusCode != http.StatusOK {

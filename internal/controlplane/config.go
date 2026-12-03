@@ -218,7 +218,7 @@ func (c *Client) doWithHeaders(ctx context.Context, method, path string, body an
 	if err != nil {
 		return c.wrapTransportErr(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return fmt.Errorf("read %s %s response: %w", method, path, err)

@@ -72,7 +72,7 @@ func pollDeviceToken(ctx context.Context, client *http.Client, endpoint string, 
 		return nil, &oauthPollError{code: "network_error", desc: err.Error()}
 	}
 	body, readErr := readBoundedBody(resp.Body, maxOIDCBodyBytes)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if readErr != nil {
 		return nil, &oauthPollError{code: "read_error", desc: readErr.Error()}
 	}
@@ -101,7 +101,7 @@ func postTokenForm(ctx context.Context, client *http.Client, endpoint string, fo
 		return nil, fmt.Errorf("token exchange %s: %w", endpoint, err)
 	}
 	body, readErr := readBoundedBody(resp.Body, maxOIDCBodyBytes)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if readErr != nil {
 		return nil, fmt.Errorf("read token response: %w", readErr)
 	}
@@ -244,7 +244,7 @@ func FetchGitHubOIDC(ctx context.Context, client *http.Client, audience string) 
 	if err != nil {
 		return "", fmt.Errorf("fetch GitHub Actions OIDC token: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := readBoundedBody(resp.Body, maxOIDCBodyBytes)
 	if err != nil {
 		return "", fmt.Errorf("read GitHub Actions OIDC response: %w", err)

@@ -288,7 +288,7 @@ func CheckMinVersion(req, source string) error {
 		if !devNoticeSaid {
 			devNoticeSaid = true
 			if Notices != nil {
-				fmt.Fprintf(Notices, "plat5: a dev build (no release version), so %s: %s is not checked\n", noticeLabel, req)
+				_, _ = fmt.Fprintf(Notices, "plat5: a dev build (no release version), so %s: %s is not checked\n", noticeLabel, req)
 			}
 		}
 		devNoticeMu.Unlock()

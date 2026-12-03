@@ -326,7 +326,7 @@ func TestOperatorEnvMatchesOperator(t *testing.T) {
 			}
 		}
 		for k := range known {
-			if !env[k] && !(svc == "operator" && overrideAuth[k]) {
+			if !env[k] && (svc != "operator" || !overrideAuth[k]) {
 				t.Errorf("operator's compose sets %s on %s; operator.yml doesn't", k, svc)
 			}
 		}

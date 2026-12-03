@@ -29,10 +29,6 @@ func (f *promptSetFlags) addFlags(cmd *cobra.Command) {
 	cmd.Flags().StringArrayVar(&f.setFile, "set-file", nil, "Set a prompt from a file: key=/path, plugin.key=/path, or slot.key=/path (repeatable)")
 }
 
-func (f *promptSetFlags) anyChanged(cmd *cobra.Command) bool {
-	return cmd.Flags().Changed("set") || cmd.Flags().Changed("set-env") || cmd.Flags().Changed("set-file")
-}
-
 // applyPromptFlags parses --set pairs (kept as a helper for unit tests and direct callers).
 func applyPromptFlags(plugins []*plugin.Plugin, pairs []string) error {
 	_, err := applyAllPromptFlags(plugins, promptSetFlags{set: pairs})

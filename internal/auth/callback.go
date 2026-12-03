@@ -39,7 +39,7 @@ func LoginPKCE(ctx context.Context, p LoginParams) (*StoredCredential, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listen loopback callback: %w", err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 	redirectURI := fmt.Sprintf("http://%s/callback", ln.Addr().String())
 
 	type callbackResult struct {
@@ -131,12 +131,12 @@ func LoginPKCE(ctx context.Context, p LoginParams) (*StoredCredential, error) {
 			opener = openBrowser
 		}
 		if err := opener(authURL); err != nil {
-			fmt.Fprintf(out, "Open this URL in your browser to sign in:\n  %s\n", authURL)
+			_, _ = fmt.Fprintf(out, "Open this URL in your browser to sign in:\n  %s\n", authURL)
 		} else {
-			fmt.Fprintf(out, "Opening browser to sign in...\nIf it didn't open, visit:\n  %s\n", authURL)
+			_, _ = fmt.Fprintf(out, "Opening browser to sign in...\nIf it didn't open, visit:\n  %s\n", authURL)
 		}
 	} else {
-		fmt.Fprintf(out, "Open this URL in your browser to sign in:\n  %s\n", authURL)
+		_, _ = fmt.Fprintf(out, "Open this URL in your browser to sign in:\n  %s\n", authURL)
 	}
 
 	var code string

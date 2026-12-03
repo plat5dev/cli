@@ -27,12 +27,12 @@ func applyForStart(ctx context.Context, client *controlplane.Client, cfg *plat5p
 		return explain(cfg, err)
 	}
 	if p.IsEmpty() {
-		fmt.Fprintf(w, "  No changes: revision %d matches %s.\n", p.Revision, cfg.Path)
+		_, _ = fmt.Fprintf(w, "  No changes: revision %d matches %s.\n", p.Revision, cfg.Path)
 		return nil
 	}
 	if p.Revision == 0 && p.Summary.Blocked == 0 {
 		s := p.Summary
-		fmt.Fprintf(w, "  First apply: %d to add.\n", s.Add)
+		_, _ = fmt.Fprintf(w, "  First apply: %d to add.\n", s.Add)
 	} else {
 		printPlan(w, p)
 	}
@@ -43,7 +43,7 @@ func applyForStart(ctx context.Context, client *controlplane.Client, cfg *plat5p
 	if err != nil {
 		return explain(cfg, err)
 	}
-	fmt.Fprintf(w, "  Applied revision %d.\n", applied.Revision)
+	_, _ = fmt.Fprintf(w, "  Applied revision %d.\n", applied.Revision)
 	return reportGateway(ctx, client, applied.Revision, w, "  ")
 }
 

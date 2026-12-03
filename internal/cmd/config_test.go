@@ -559,7 +559,7 @@ func captureStderr(t *testing.T, f func()) string {
 	os.Stderr = w
 	f()
 	os.Stderr = old
-	w.Close()
+	_ = w.Close()
 	var b bytes.Buffer
 	_, _ = b.ReadFrom(r)
 	return b.String()

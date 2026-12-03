@@ -200,7 +200,7 @@ func RunVerifyCheckWithOptions(ctx context.Context, p *plugin.Plugin, opts Verif
 	if err != nil {
 		return VerifyOutcome{PluginName: p.Manifest.Name, Label: v.Label, URL: safeURL, Elapsed: elapsed, Err: fmt.Errorf("%s", redactSecrets(p, err.Error()))}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	ok := resp.StatusCode == wantStatus
 	var statusErr error

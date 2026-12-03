@@ -189,7 +189,7 @@ func runApply(ctx context.Context, opts *applyOptions, args []string) error {
 
 // confirmed asks to apply. Only yes applies.
 func confirmed(in io.Reader, out io.Writer) bool {
-	fmt.Fprint(out, "\nApply this plan? Only yes applies: ")
+	_, _ = fmt.Fprint(out, "\nApply this plan? Only yes applies: ")
 	line, _ := bufio.NewReader(in).ReadString('\n')
 	return strings.TrimSpace(line) == "yes"
 }
@@ -236,7 +236,7 @@ func reportGateway(ctx context.Context, client *controlplane.Client, revision in
 
 func reportReader(w io.Writer, indent, name string, replicas []controlplane.GatewayReplica, revision int64) error {
 	if len(replicas) == 0 {
-		fmt.Fprintf(w, "%s%s: no replica has reported in the last minute\n", indent, name)
+		_, _ = fmt.Fprintf(w, "%s%s: no replica has reported in the last minute\n", indent, name)
 		return nil
 	}
 	on, refused := 0, 0
@@ -245,15 +245,15 @@ func reportReader(w io.Writer, indent, name string, replicas []controlplane.Gate
 			on++
 		}
 	}
-	fmt.Fprintf(w, "%s%s: %d/%d replicas on revision %d\n", indent, name, on, len(replicas), revision)
+	_, _ = fmt.Fprintf(w, "%s%s: %d/%d replicas on revision %d\n", indent, name, on, len(replicas), revision)
 	for _, r := range replicas {
 		switch {
 		case r.Loaded >= revision:
 		case r.Refused != nil && r.Refused.Revision >= revision:
 			refused++
-			fmt.Fprintf(w, "%s  %s refused revision %d: %s\n", indent, r.Replica, r.Refused.Revision, r.Refused.Reason)
+			_, _ = fmt.Fprintf(w, "%s  %s refused revision %d: %s\n", indent, r.Replica, r.Refused.Revision, r.Refused.Reason)
 		default:
-			fmt.Fprintf(w, "%s  %s is still on revision %d\n", indent, r.Replica, r.Loaded)
+			_, _ = fmt.Fprintf(w, "%s  %s is still on revision %d\n", indent, r.Replica, r.Loaded)
 		}
 	}
 	if refused > 0 {

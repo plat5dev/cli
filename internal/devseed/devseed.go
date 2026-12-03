@@ -215,7 +215,7 @@ func (c Client) devToken() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("dev token: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxDevSeedBodyBytes+1))
 	if err != nil {
 		return "", fmt.Errorf("dev token: read response: %w", err)
@@ -258,7 +258,7 @@ func (c Client) call(method, path, credential string, in, out any) error {
 	if err != nil {
 		return fmt.Errorf("%s %s: %w", method, path, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxDevSeedBodyBytes+1))
 	if err != nil {
 		return fmt.Errorf("%s %s: read response: %w", method, path, err)

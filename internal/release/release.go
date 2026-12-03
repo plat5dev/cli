@@ -127,7 +127,7 @@ func (c Client) tagPage(baseURL *url.URL, rawURL string) (names []string, next s
 	if err != nil {
 		return nil, "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxTagBodyBytes+1))
 	if err != nil {
 		return nil, "", err
