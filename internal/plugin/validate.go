@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/plat5dev/cli/internal/config"
+	"github.com/plat5dev/cli/internal/fsutil"
 )
 
 var (
@@ -165,11 +166,14 @@ func validateSafeRelPath(field, raw string, allowDotGitHub, allowDot bool) error
 		return fmt.Errorf("%s: path %q must name a file", field, raw)
 	}
 	for _, seg := range strings.Split(clean, "/") {
-		if seg == ".git" {
+		if fsutil.IsGitSegment(seg) {
 			return fmt.Errorf("%s: path %q must not target .git", field, raw)
 		}
-		if seg == ".github" && !allowDotGitHub {
+		if fsutil.IsDotGitHubSegment(seg) && (!allowDotGitHub || seg != ".github") {
 			return fmt.Errorf("%s: path %q must not target .github", field, raw)
+		}
+		if strings.ContainsRune(seg, ':') {
+			return fmt.Errorf("%s: path %q must not contain ':'", field, raw)
 		}
 	}
 	return nil

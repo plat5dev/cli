@@ -6,6 +6,7 @@ package blueprint
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
 	"io/fs"
 	"os"
@@ -285,7 +286,20 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 		if err != nil {
 			return fmt.Errorf("%s: %w", p.Manifest.Name, err)
 		}
-		ctx.Prompt = resolvedPrompts
+		sentinel := secretPromptSentinel(p.Manifest.Name)
+		maskedPrompts, hasSecretPrompt := maskSecretPrompts(p, resolvedPrompts, sentinel)
+		// Mask non-empty type: secret prompt values with a truthy sentinel across
+		// all non-secret rendering (target, render:, fragments.plat5/operator/local/
+		// services, non-secret fragments.env, and next:) so [[if .Prompt.<secret>]]
+		// truthiness checks work while raw secret bytes are only exposed to
+		// fragments.env entries explicitly marked secret: true.
+		ctx.Prompt = maskedPrompts
+		secretCtx := *ctx
+		secretCtx.Prompt = resolvedPrompts
+
+		if hasSecretPrompt {
+			allSecrets = append(allSecrets, secretEntry{plugin: p.Manifest.Name, value: sentinel})
+		}
 		for _, pr := range p.Manifest.Prompts {
 			if pr.Type == "secret" {
 				if v := resolvedPrompts[pr.Key]; len(v) >= 4 {
@@ -320,6 +334,7 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 			}
 		}
 		ctx.TargetDir = targetDir
+		secretCtx.TargetDir = targetDir
 		if targetDir != "" && !reuseExistingCustomerTarget {
 			if err := collectPluginFiles(p, targetDir, ctx, extraFiles); err != nil {
 				return fmt.Errorf("%s: %w", p.Manifest.Name, err)
@@ -386,7 +401,7 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 					patch = remapLocalIdPToOperator(patch)
 				}
 				if len(patch) > 0 {
-					if err := assertNoSecrets(p, resolvedPrompts, patch); err != nil {
+					if err := assertNoSecrets(p, resolvedPrompts, sentinel, hasSecretPrompt, patch); err != nil {
 						return err
 					}
 					localBytes, err = MergeYAMLNode(localBytes, patch)
@@ -479,7 +494,11 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 			if !plugin.IsValidEnvName(name) {
 				return fmt.Errorf("%s: fragments.env: invalid env name %q", p.Manifest.Name, name)
 			}
-			val, err := renderString(p.Manifest.Name+":env."+name, e.Value, ctx)
+			valCtx := ctx
+			if e.Secret {
+				valCtx = &secretCtx
+			}
+			val, err := renderString(p.Manifest.Name+":env."+name, e.Value, valCtx)
 			if err != nil {
 				return err
 			}
@@ -652,8 +671,10 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 			}
 			s := string(data)
 			for _, sec := range allSecrets {
-				if strings.Contains(s, sec.value) {
-					return fmt.Errorf("%s: secret prompt value must not be written into %s (use fragments.env and ${VAR})", sec.plugin, rel)
+				for _, variant := range secretVariants(sec.value) {
+					if strings.Contains(s, variant) {
+						return fmt.Errorf("%s: secret prompt value must not be written into %s (use fragments.env and ${VAR})", sec.plugin, rel)
+					}
 				}
 			}
 			return nil
@@ -676,7 +697,15 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 			}
 		}
 		for rel, op := range extraFiles {
+			if err := checkBytes(rel, []byte(rel)); err != nil {
+				return nil, err
+			}
 			if err := checkBytes(rel, op.Data); err != nil {
+				return nil, err
+			}
+		}
+		for _, hint := range nextHints {
+			if err := checkBytes("next", []byte(hint)); err != nil {
 				return nil, err
 			}
 		}
@@ -813,8 +842,35 @@ func collectPluginFiles(p *plugin.Plugin, targetDir string, ctx *TemplateContext
 	})
 }
 
-func assertNoSecrets(p *plugin.Plugin, promptVals map[string]string, patch map[string]any) error {
+func secretPromptSentinel(pluginName string) string {
+	return "__PLAT5_SECRET_SET_" + pluginName + "__"
+}
+
+func maskSecretPrompts(p *plugin.Plugin, resolved map[string]string, sentinel string) (map[string]string, bool) {
+	secretKeys := map[string]bool{}
+	for _, pr := range p.Manifest.Prompts {
+		if pr.Type == "secret" {
+			secretKeys[pr.Key] = true
+		}
+	}
+	masked := make(map[string]string, len(resolved))
+	hasSecret := false
+	for k, v := range resolved {
+		if secretKeys[k] && v != "" {
+			masked[k] = sentinel
+			hasSecret = true
+		} else {
+			masked[k] = v
+		}
+	}
+	return masked, hasSecret
+}
+
+func assertNoSecrets(p *plugin.Plugin, promptVals map[string]string, sentinel string, hasSecret bool, patch map[string]any) error {
 	var secrets []string
+	if hasSecret && sentinel != "" {
+		secrets = append(secrets, sentinel)
+	}
 	for _, pr := range p.Manifest.Prompts {
 		if pr.Type == "secret" {
 			if v := promptVals[pr.Key]; len(v) >= 4 {
@@ -828,11 +884,36 @@ func assertNoSecrets(p *plugin.Plugin, promptVals map[string]string, patch map[s
 	raw, _ := yaml.Marshal(patch)
 	s := string(raw)
 	for _, sec := range secrets {
-		if strings.Contains(s, sec) {
-			return fmt.Errorf("%s: secret prompt value must not be written into plat5.local.yml (use fragments.env and ${VAR})", p.Manifest.Name)
+		for _, variant := range secretVariants(sec) {
+			if strings.Contains(s, variant) {
+				return fmt.Errorf("%s: secret prompt value must not be written into plat5.local.yml (use fragments.env and ${VAR})", p.Manifest.Name)
+			}
 		}
 	}
 	return nil
+}
+
+func secretVariants(v string) []string {
+	if len(v) < 4 {
+		return nil
+	}
+	raw := []byte(v)
+	candidates := []string{
+		base64.StdEncoding.EncodeToString(raw),
+		base64.URLEncoding.EncodeToString(raw),
+		base64.RawStdEncoding.EncodeToString(raw),
+		base64.RawURLEncoding.EncodeToString(raw),
+		v,
+	}
+	seen := make(map[string]bool, len(candidates))
+	out := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		if len(c) >= 4 && !seen[c] {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func joinRel(base, rel string) string {

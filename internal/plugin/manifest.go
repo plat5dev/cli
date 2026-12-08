@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/plat5dev/cli/internal/config"
+	"github.com/plat5dev/cli/internal/fsutil"
 	"gopkg.in/yaml.v3"
 )
 
@@ -168,23 +169,64 @@ type ServiceFragment struct {
 	Dest string `yaml:"dest"`
 }
 
-// UnmarshalYAML accepts either a plain path string or a {src, dest} mapping.
+// UnmarshalYAML accepts either a plain path string or a strict {src, dest} mapping
+// (enforcing KnownFields semantics even inside custom unmarshaling).
 func (s *ServiceFragment) UnmarshalYAML(value *yaml.Node) error {
-	if value.Kind == yaml.ScalarNode {
-		s.Src = value.Value
-		s.Dest = value.Value
+	if value.Kind == yaml.AliasNode && value.Alias != nil {
+		value = value.Alias
+	}
+	switch value.Kind {
+	case yaml.ScalarNode:
+		if value.ShortTag() != "!!str" {
+			return fmt.Errorf("line %d: service fragment must be a path string or {src, dest} mapping", value.Line)
+		}
+		var p string
+		if err := value.Decode(&p); err != nil {
+			return err
+		}
+		s.Src = p
+		s.Dest = p
 		return nil
+	case yaml.MappingNode:
+		seen := make(map[string]bool, len(value.Content)/2)
+		var out ServiceFragment
+		for i := 0; i+1 < len(value.Content); i += 2 {
+			kNode, vNode := value.Content[i], value.Content[i+1]
+			if kNode.Kind != yaml.ScalarNode || kNode.ShortTag() != "!!str" {
+				return fmt.Errorf("line %d: service fragment key must be a string", kNode.Line)
+			}
+			key := kNode.Value
+			if seen[key] {
+				return fmt.Errorf("line %d: duplicate key %q in service fragment", kNode.Line, key)
+			}
+			seen[key] = true
+			switch key {
+			case "src":
+				if vNode.Kind != yaml.ScalarNode || vNode.ShortTag() != "!!str" {
+					return fmt.Errorf("line %d: src must be a string", vNode.Line)
+				}
+				if err := vNode.Decode(&out.Src); err != nil {
+					return fmt.Errorf("line %d: src: %w", vNode.Line, err)
+				}
+			case "dest":
+				if vNode.Kind != yaml.ScalarNode || vNode.ShortTag() != "!!str" {
+					return fmt.Errorf("line %d: dest must be a string", vNode.Line)
+				}
+				if err := vNode.Decode(&out.Dest); err != nil {
+					return fmt.Errorf("line %d: dest: %w", vNode.Line, err)
+				}
+			default:
+				return fmt.Errorf("line %d: field %s not found in type plugin.ServiceFragment", kNode.Line, key)
+			}
+		}
+		if out.Dest == "" {
+			out.Dest = out.Src
+		}
+		*s = out
+		return nil
+	default:
+		return fmt.Errorf("line %d: service fragment must be a path string or {src, dest} mapping", value.Line)
 	}
-	type raw ServiceFragment
-	var r raw
-	if err := value.Decode(&r); err != nil {
-		return err
-	}
-	*s = ServiceFragment(r)
-	if s.Dest == "" {
-		s.Dest = s.Src
-	}
-	return nil
 }
 
 // EnvEntry describes one .env.example / .env.local variable.
@@ -370,10 +412,10 @@ func (p *Plugin) IsExcluded(rel string) bool {
 		return false
 	}
 	for _, seg := range strings.Split(norm, "/") {
-		if seg == ".git" {
+		if fsutil.IsGitSegment(seg) {
 			return true
 		}
-		if seg == ".github" && !AllowsDotGitHub(p.Manifest.Type) {
+		if fsutil.IsDotGitHubSegment(seg) && (!AllowsDotGitHub(p.Manifest.Type) || seg != ".github") {
 			return true
 		}
 	}

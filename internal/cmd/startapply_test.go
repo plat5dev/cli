@@ -134,6 +134,31 @@ func TestApplyForStart(t *testing.T) {
 	}
 }
 
+func TestApplyForStartRejectsNonLoopbackControlPlane(t *testing.T) {
+	path := initDir(t)
+	cfg, err := loadValid(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rawURL := range []string{
+		"https://prod.example.com",
+		"http://10.0.0.5:5402",
+		"http://control-plane.internal:5402",
+	} {
+		t.Run(rawURL, func(t *testing.T) {
+			var out bytes.Buffer
+			err := applyForStart(t.Context(), controlplane.New(rawURL, "prod-token"), cfg, &out)
+			if err == nil || !strings.Contains(err.Error(), "non-loopback") {
+				t.Fatalf("expected non-loopback refusal for %q, got %v", rawURL, err)
+			}
+		})
+	}
+	var out bytes.Buffer
+	if err := applyForStart(t.Context(), nil, cfg, &out); err == nil || !strings.Contains(err.Error(), "non-loopback") {
+		t.Fatalf("expected non-loopback refusal for nil client, got %v", err)
+	}
+}
+
 func TestLoadValidChecksTheSchema(t *testing.T) {
 	path := initDir(t)
 	if err := os.WriteFile(path, []byte("kinds: {}\nroles: {}\n"), 0o644); err != nil {

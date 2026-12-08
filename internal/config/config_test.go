@@ -217,14 +217,32 @@ idp_config: ./idp.yml
 }
 
 func TestOverrides(t *testing.T) {
-	t.Setenv("PLAT5_TOKEN", "from-env")
+	// Remote shell env vars must NEVER contaminate local stack resolution (plat5 start/status/stop/reset).
+	t.Setenv("PLAT5_CONTROL_PLANE_URL", "https://prod-cp.example.com/")
+	t.Setenv("PLAT5_TOKEN", "prod-secret-from-env")
 	f, _ := Parse([]byte(fullYML))
-	r, err := Resolve(f, "/proj/plat5.local.yml", Overrides{ControlPlaneURL: "https://cp.example.com/"})
+
+	local, err := Resolve(f, "/proj/plat5.local.yml", Overrides{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.ControlPlaneURL != "https://cp.example.com" || r.AdminToken != "from-env" {
-		t.Fatalf("%s %s", r.ControlPlaneURL, r.AdminToken)
+	if local.ControlPlaneURL != "http://localhost:5402" || local.AdminToken != DefaultAdminToken {
+		t.Fatalf("local Resolve contaminated by remote env: url=%q token=%q", local.ControlPlaneURL, local.AdminToken)
+	}
+	if local.ControlPlaneExplicit || local.AdminTokenFromFlag {
+		t.Fatalf("local Resolve unexpectedly set explicit flags: cp=%v tok=%v", local.ControlPlaneExplicit, local.AdminTokenFromFlag)
+	}
+
+	// Explicit programmatic Overrides still apply when supplied directly.
+	explicit, err := Resolve(f, "/proj/plat5.local.yml", Overrides{
+		ControlPlaneURL: "https://cp.example.com/",
+		Token:           "explicit-override-tok",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if explicit.ControlPlaneURL != "https://cp.example.com" || explicit.AdminToken != "explicit-override-tok" {
+		t.Fatalf("explicit overrides: %s %s", explicit.ControlPlaneURL, explicit.AdminToken)
 	}
 }
 

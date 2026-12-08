@@ -68,19 +68,24 @@ func (s *Stack) Env() []string {
 		env[k] = v
 	}
 
-	// Wire per-plane upstream signing keys and optional key IDs (S-2).
-	if v, ok := c.EnvValue("UPSTREAM_SIGNING_KEY"); ok {
-		env["UPSTREAM_SIGNING_KEY"] = strings.TrimSpace(v)
+	// Wire per-plane upstream signing keys, optional key IDs, derived public
+	// verification keys (for identity, audit, operator-audit), and optional
+	// signing/authorizer overrides (S-2).
+	for _, key := range []string{
+		"UPSTREAM_SIGNING_KEY",
+		"UPSTREAM_SIGNING_KEY_ID",
+		"OPERATOR_UPSTREAM_SIGNING_KEY",
+		"OPERATOR_UPSTREAM_SIGNING_KEY_ID",
+		"UPSTREAM_SIGNING_AUTHORITIES",
+		"REQUIRE_UPSTREAM_SIGNATURE",
+		"AUTHORIZER_AUTH_SCHEME",
+		"OPERATOR_AUTHORIZER_AUTH_SCHEME",
+	} {
+		if v, ok := c.EnvValue(key); ok {
+			env[key] = strings.TrimSpace(v)
+		}
 	}
-	if v, ok := c.EnvValue("UPSTREAM_SIGNING_KEY_ID"); ok {
-		env["UPSTREAM_SIGNING_KEY_ID"] = strings.TrimSpace(v)
-	}
-	if v, ok := c.EnvValue("OPERATOR_UPSTREAM_SIGNING_KEY"); ok {
-		env["OPERATOR_UPSTREAM_SIGNING_KEY"] = strings.TrimSpace(v)
-	}
-	if v, ok := c.EnvValue("OPERATOR_UPSTREAM_SIGNING_KEY_ID"); ok {
-		env["OPERATOR_UPSTREAM_SIGNING_KEY_ID"] = strings.TrimSpace(v)
-	}
+	setDerivedPublicSigningKeys(c, env, false)
 
 	// Remote OTLP endpoint and headers for alloy-only mode.
 	if s.Has(config.ModuleObservability) && c.ObservabilityMode == config.ObservabilityAlloyOnly {
@@ -113,20 +118,25 @@ func (s *Stack) Env() []string {
 
 // InfraEnv is the compose interpolation env for project-owned local infra
 // (AuthZEN PDPs, local IdPs). Separate from AppEnv so infra containers receive
-// platform-facing wiring while keeping app containers isolated (C4-5).
+// platform-facing wiring (such as AUTHORIZER_TOKEN / OPERATOR_AUTHORIZER_TOKEN
+// when an infra PDP validates gateway tokens) while stripping private signing
+// keys, admin/CLI tokens, and OTLP auth secrets (C4-5).
 func (s *Stack) InfraEnv() []string {
 	env := s.baseExternalEnv()
-	// Infra containers never receive Plat5 private signing keys or control-plane admin tokens.
-	stripPlatformSecrets(env)
+	// Infra containers never receive Plat5 private signing keys, admin tokens, or OTLP auth secrets.
+	stripKeys(env, corePlatformSecrets)
 	return sortedEnv(env)
 }
 
 // AppEnv is what the app's compose file can use: where Plat5 is, for the browser
 // and for containers. Strips UPSTREAM_SIGNING_KEY, OPERATOR_UPSTREAM_SIGNING_KEY,
-// and ADMIN_TOKEN so application containers only receive public verification keys (C4-5).
+// ADMIN_TOKEN, PLAT5_TOKEN, AUTH_KEY_ENCRYPTION_KEY, GRAFANA_CLOUD_OTLP_AUTH,
+// AUTHORIZER_TOKEN, and OPERATOR_AUTHORIZER_TOKEN so application containers
+// only receive public verification keys (C4-5).
 func (s *Stack) AppEnv() []string {
 	env := s.baseExternalEnv()
-	stripPlatformSecrets(env)
+	stripKeys(env, corePlatformSecrets)
+	stripKeys(env, appOnlyStrippedSecrets)
 	return sortedEnv(env)
 }
 
@@ -201,19 +211,45 @@ func (s *Stack) baseExternalEnv() map[string]string {
 		env["PLAT5_OPERATOR_AUDIENCE"] = ""
 	}
 
+	setDerivedPublicSigningKeys(c, env, true)
+	return env
+}
+
+// setDerivedPublicSigningKeys derives UPSTREAM_SIGNING_PUBLIC_KEYS and
+// OPERATOR_SIGNING_PUBLIC_KEYS (and, when includeSingleKeyVars is true for
+// app/infra compose envs, PLAT5_*_SIGNING_PUBLIC_KEY) from the corresponding
+// private seeds while preserving any explicit *_PUBLIC_KEYS override (e.g.
+// during multi-key rotation).
+func setDerivedPublicSigningKeys(c config.Resolved, env map[string]string, includeSingleKeyVars bool) {
+	setDefault := func(k, v string) {
+		if existing, ok := c.EnvValue(k); ok && strings.TrimSpace(existing) != "" {
+			env[k] = strings.TrimSpace(existing)
+			return
+		}
+		if strings.TrimSpace(env[k]) == "" {
+			env[k] = v
+		}
+	}
 	if seed, _ := c.EnvValue("UPSTREAM_SIGNING_KEY"); strings.TrimSpace(seed) != "" {
 		if pub := deriveEd25519Pub(seed); pub != "" {
-			setDefault("PLAT5_UPSTREAM_SIGNING_PUBLIC_KEY", pub)
+			if includeSingleKeyVars {
+				setDefault("PLAT5_UPSTREAM_SIGNING_PUBLIC_KEY", pub)
+			}
 			setDefault("UPSTREAM_SIGNING_PUBLIC_KEYS", formatPublicKeyEntry(c, "UPSTREAM_SIGNING_KEY_ID", pub))
 		}
+	} else if v, ok := c.EnvValue("UPSTREAM_SIGNING_PUBLIC_KEYS"); ok && strings.TrimSpace(v) != "" {
+		env["UPSTREAM_SIGNING_PUBLIC_KEYS"] = strings.TrimSpace(v)
 	}
 	if seed, _ := c.EnvValue("OPERATOR_UPSTREAM_SIGNING_KEY"); strings.TrimSpace(seed) != "" {
 		if pub := deriveEd25519Pub(seed); pub != "" {
-			setDefault("PLAT5_OPERATOR_SIGNING_PUBLIC_KEY", pub)
+			if includeSingleKeyVars {
+				setDefault("PLAT5_OPERATOR_SIGNING_PUBLIC_KEY", pub)
+			}
 			setDefault("OPERATOR_SIGNING_PUBLIC_KEYS", formatPublicKeyEntry(c, "OPERATOR_UPSTREAM_SIGNING_KEY_ID", pub))
 		}
+	} else if v, ok := c.EnvValue("OPERATOR_SIGNING_PUBLIC_KEYS"); ok && strings.TrimSpace(v) != "" {
+		env["OPERATOR_SIGNING_PUBLIC_KEYS"] = strings.TrimSpace(v)
 	}
-	return env
 }
 
 func formatPublicKeyEntry(c config.Resolved, kidEnv, pub string) string {
@@ -223,12 +259,43 @@ func formatPublicKeyEntry(c config.Resolved, kidEnv, pub string) string {
 	return pub
 }
 
-func stripPlatformSecrets(env map[string]string) {
-	delete(env, "UPSTREAM_SIGNING_KEY")
-	delete(env, "OPERATOR_UPSTREAM_SIGNING_KEY")
-	delete(env, "ADMIN_TOKEN")
-	delete(env, "PLAT5_TOKEN")
-	delete(env, "AUTH_KEY_ENCRYPTION_KEY")
+// corePlatformSecrets are private platform secrets that must be stripped from
+// both infra.compose and app.compose containers (including from os.Environ()).
+var corePlatformSecrets = []string{
+	"UPSTREAM_SIGNING_KEY",
+	"OPERATOR_UPSTREAM_SIGNING_KEY",
+	"ADMIN_TOKEN",
+	"PLAT5_TOKEN",
+	"AUTH_KEY_ENCRYPTION_KEY",
+	"GRAFANA_CLOUD_OTLP_AUTH",
+}
+
+// appOnlyStrippedSecrets are platform integration secrets stripped from
+// app.compose containers (while infra.compose PDPs may still validate them).
+var appOnlyStrippedSecrets = []string{
+	"AUTHORIZER_TOKEN",
+	"OPERATOR_AUTHORIZER_TOKEN",
+}
+
+// InfraStrippedSecrets returns the env var names stripped from infra.compose
+// invocations (including from inherited os.Environ()).
+func InfraStrippedSecrets() []string {
+	return append([]string(nil), corePlatformSecrets...)
+}
+
+// AppStrippedSecrets returns the env var names stripped from app.compose
+// invocations (including from inherited os.Environ()).
+func AppStrippedSecrets() []string {
+	out := make([]string, 0, len(corePlatformSecrets)+len(appOnlyStrippedSecrets))
+	out = append(out, corePlatformSecrets...)
+	out = append(out, appOnlyStrippedSecrets...)
+	return out
+}
+
+func stripKeys(env map[string]string, keys []string) {
+	for _, k := range keys {
+		delete(env, k)
+	}
 }
 
 func mergedFileAndProcessEnv(c config.Resolved) map[string]string {

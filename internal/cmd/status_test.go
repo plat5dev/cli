@@ -106,4 +106,15 @@ Dev person  dev@example.com
 	if !strings.Contains(out, "  Web app        http://localhost:3001  dev@example.com / password\n") {
 		t.Errorf("custom frontend summary:\n%s", out)
 	}
+
+	// Remote PLAT5_CONTROL_PLANE_URL / PLAT5_TOKEN in caller shell must never leak into local status output.
+	t.Setenv("PLAT5_CONTROL_PLANE_URL", "https://prod.example.com")
+	t.Setenv("PLAT5_TOKEN", "prod-secret-should-never-print")
+	remoteEnvOut := captureStdout(t, func() { printSummary(summaryStack(t), state.State{}) })
+	if strings.Contains(remoteEnvOut, "https://prod.example.com") || strings.Contains(remoteEnvOut, "prod-secret-should-never-print") {
+		t.Fatalf("remote env leaked into local status summary:\n%s", remoteEnvOut)
+	}
+	if !strings.Contains(remoteEnvOut, "http://localhost:5402  admin token dev-admin-token") {
+		t.Fatalf("expected local control plane in summary:\n%s", remoteEnvOut)
+	}
 }

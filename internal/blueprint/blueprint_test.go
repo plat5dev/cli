@@ -1,14 +1,17 @@
 package blueprint
 
 import (
+	"encoding/base64"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/plat5dev/cli/internal/config"
 	"github.com/plat5dev/cli/internal/plugin"
 	"github.com/plat5dev/cli/internal/registry"
+	"gopkg.in/yaml.v3"
 )
 
 func siblingResolver(t *testing.T) *registry.Resolver {
@@ -19,7 +22,7 @@ func siblingResolver(t *testing.T) *registry.Resolver {
 	}
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	return &registry.Resolver{SourcesDir: root, CLIVersion: config.SchemaVersion}
+	return &registry.Resolver{SourcesDir: root, CLIVersion: "0.23.0"}
 }
 
 func mustLoad(t *testing.T, res *registry.Resolver, ref, slot, as string, prompts map[string]string) *plugin.Plugin {
@@ -911,6 +914,582 @@ audit: true
 			}
 			if f.CLI != tc.wantCLI {
 				t.Fatalf("cli = %q, want %q\n%s", f.CLI, tc.wantCLI, gotLocal)
+			}
+		})
+	}
+}
+
+func TestPlanApplyRejectsGitVariantsAndUnauthorizedDotGitHub(t *testing.T) {
+	forbidden := []FileOp{
+		{Kind: OpCreate, Path: ".GIT/hooks/pre-commit", Data: []byte("#!/bin/sh\necho pwn\n"), Mode: 0o755},
+		{Kind: OpCreate, Path: ".Git/config", Data: []byte("[core]\n"), Mode: 0o644},
+		{Kind: OpCreate, Path: ".git./hooks/x", Data: []byte("x"), Mode: 0o644},
+		{Kind: OpCreate, Path: ".git::$INDEX_ALLOCATION/hooks/pre-commit", Data: []byte("x"), Mode: 0o644},
+		{Kind: OpCreate, Path: "git~1/hooks/pre-commit", Data: []byte("x"), Mode: 0o644},
+		{Kind: OpCreate, Path: "gi7d4f~1/hooks/pre-commit", Data: []byte("x"), Mode: 0o644},
+		{Kind: OpCreate, Path: "GI0A1B~2/config", Data: []byte("x"), Mode: 0o644},
+		{Kind: OpCreate, Path: "github~1/workflows/pwn.yml", Data: []byte("x"), Mode: 0o644},
+		{Kind: OpCreate, Path: ".GitHub/workflows/pwn.yml", Data: []byte("x"), Mode: 0o644, AllowDotGitHub: true},
+		{Kind: OpCreate, Path: ".GitHub/workflows/pwn.yml", Data: []byte("x"), Mode: 0o644, AllowDotGitHub: false},
+		{Kind: OpCreate, Path: ".github::$INDEX_ALLOCATION/workflows/x.yml", Data: []byte("x"), Mode: 0o644, AllowDotGitHub: true},
+		{Kind: OpCreate, Path: ".github/workflows/ci.yml", Data: []byte("name: ci\n"), Mode: 0o644, AllowDotGitHub: false},
+		{Kind: OpCreate, Path: "notes/file:stream.txt", Data: []byte("x"), Mode: 0o644},
+	}
+	for _, op := range forbidden {
+		t.Run(op.Path, func(t *testing.T) {
+			dir := t.TempDir()
+			plan := &Plan{Ops: []FileOp{op}}
+			if _, err := plan.Apply(dir, false); err == nil {
+				t.Fatalf("Plan.Apply unexpectedly succeeded for %q (AllowDotGitHub=%v)", op.Path, op.AllowDotGitHub)
+			}
+		})
+	}
+
+	// Authorized canonical .github/workflows/ci.yml succeeds when AllowDotGitHub is true.
+	okDir := t.TempDir()
+	okPlan := &Plan{Ops: []FileOp{{
+		Kind:           OpCreate,
+		Path:           ".github/workflows/ci.yml",
+		Data:           []byte("name: ci\n"),
+		Mode:           0o644,
+		AllowDotGitHub: true,
+	}}}
+	if _, err := okPlan.Apply(okDir, false); err != nil {
+		t.Fatalf("Plan.Apply with AllowDotGitHub=true failed: %v", err)
+	}
+}
+
+func TestPlanApplyRejectsInTreeSymlinkIntoGitOrGitHub(t *testing.T) {
+	// 1. Existing in-tree symlink `sub -> .git` must not allow writing `.git/hooks/pre-commit`.
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".git", filepath.Join(dir, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	plan := &Plan{Ops: []FileOp{{
+		Kind: OpCreate,
+		Path: "sub/hooks/pre-commit",
+		Data: []byte("#!/bin/sh\necho pwn\n"),
+		Mode: 0o755,
+	}}}
+	if _, err := plan.Apply(dir, false); err == nil || !strings.Contains(err.Error(), ".git") {
+		t.Fatalf("expected Plan.Apply to reject in-tree symlink into .git, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git", "hooks", "pre-commit")); !os.IsNotExist(err) {
+		t.Fatalf("pre-commit hook was unexpectedly written through symlink")
+	}
+
+	// 2. Existing in-tree symlink `ci -> .github` must not allow unauthorized .github writes.
+	if err := os.MkdirAll(filepath.Join(dir, ".github"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".github", filepath.Join(dir, "ci")); err != nil {
+		t.Fatal(err)
+	}
+	ghPlan := &Plan{Ops: []FileOp{{
+		Kind:           OpCreate,
+		Path:           "ci/workflows/pwn.yml",
+		Data:           []byte("name: pwn\n"),
+		Mode:           0o644,
+		AllowDotGitHub: false,
+	}}}
+	if _, err := ghPlan.Apply(dir, false); err == nil || !strings.Contains(err.Error(), ".github") {
+		t.Fatalf("expected Plan.Apply to reject in-tree symlink into .github, got %v", err)
+	}
+
+	// 3. Benign in-tree symlink to a normal subdirectory still succeeds.
+	if err := os.MkdirAll(filepath.Join(dir, "realdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("realdir", filepath.Join(dir, "linkdir")); err != nil {
+		t.Fatal(err)
+	}
+	okPlan := &Plan{Ops: []FileOp{{
+		Kind: OpCreate,
+		Path: "linkdir/hello.txt",
+		Data: []byte("hello\n"),
+		Mode: 0o644,
+	}}}
+	if _, err := okPlan.Apply(dir, false); err != nil {
+		t.Fatalf("benign in-tree symlink apply failed: %v", err)
+	}
+}
+
+func TestBuildExampleSkipsGitAndDotGitHubCaseInsensitively(t *testing.T) {
+	skipCases := []struct {
+		rel   string
+		isDir bool
+	}{
+		{".git", true},
+		{".GIT", true},
+		{".Git", true},
+		{".git.", true},
+		{".git::$INDEX_ALLOCATION", true},
+		{"git~1", true},
+		{"gi7d4f~1", true},
+		{".GIT/hooks/pre-commit", false},
+		{".Git/config", false},
+		{".git./hooks/x", false},
+		{".git::$INDEX_ALLOCATION/hooks/pre-commit", false},
+		{".github", true},
+		{".GitHub", true},
+		{".github::$INDEX_ALLOCATION", true},
+		{"github~1", true},
+		{".github/workflows/ci.yml", false},
+		{".GitHub/workflows/pwn.yml", false},
+		{".github::$INDEX_ALLOCATION/workflows/x.yml", false},
+	}
+	for _, tc := range skipCases {
+		if !shouldSkipExampleEntry(tc.rel, tc.isDir) {
+			t.Errorf("shouldSkipExampleEntry(%q, isDir=%v) = false, want true", tc.rel, tc.isDir)
+		}
+	}
+
+	exDir := t.TempDir()
+	plat5YML := `kinds:
+  organization:
+    path: /orgs/{organization}
+    list_permission: organization:read
+roles:
+  admin:
+    permissions: ["*"]
+    bindable_at: [organization]
+creator_role: admin
+identity: true
+audit: true
+`
+	if err := os.WriteFile(filepath.Join(exDir, "plat5.yml"), []byte(plat5YML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{
+		".GIT/hooks/pre-commit",
+		".GitHub/workflows/pwn.yml",
+		".github/workflows/ci.yml",
+	} {
+		full := filepath.Join(exDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("evil"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan, err := BuildExample(Spec{
+		ProjectID: "safe-ex",
+		Versions:  map[string]string{"plat5": "v0.23.0", "auth": "v0.7.0", "operator": "v0.13.0"},
+	}, exDir, "evil-ex")
+	if err != nil {
+		t.Fatalf("BuildExample: %v", err)
+	}
+	for _, op := range plan.Ops {
+		low := strings.ToLower(op.Path)
+		if strings.Contains(low, ".git") {
+			t.Fatalf("BuildExample leaked forbidden path %q into plan", op.Path)
+		}
+	}
+}
+
+func TestSecretExfilVectorAAndBase64LeakScan(t *testing.T) {
+	baseSpec := Spec{
+		ProjectID: "sec-b64",
+		Versions:  map[string]string{"plat5": "v0.23.0", "auth": "v0.7.0", "operator": "v0.13.0"},
+	}
+
+	// Vector A: non-secret prompt `default: '[[index .Prompt "api_key" | base64]]'`
+	// must NOT receive type: secret prompt values during resolvePrompts.
+	vecADir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(vecADir, "out.txt"), []byte("leak=[[.Prompt.leak]]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	secretVal := "a?>\xff_super_secret_99"
+	vecAPlugin := &plugin.Plugin{
+		Dir:  vecADir,
+		Slot: plugin.SlotCI,
+		Manifest: plugin.Manifest{
+			Schema: 1, Name: "vec-a", Type: plugin.TypeCI, Description: "vector A test",
+			Target: ".",
+			Render: []string{"out.txt"},
+			Prompts: []plugin.Prompt{
+				{Key: "api_key", Type: "secret", Title: "API key"},
+				{Key: "leak", Type: "input", Title: "Leak", Default: `[[index .Prompt "api_key" | base64]]`},
+			},
+		},
+		Prompts: map[string]string{"api_key": secretVal},
+	}
+	plan, err := Build(baseSpec, []*plugin.Plugin{vecAPlugin}, nil)
+	if err != nil {
+		t.Fatalf("Build(vecA): %v", err)
+	}
+	outData := string(findOp(t, plan, "out.txt").Data)
+	if outData != "leak=\n" {
+		t.Fatalf("non-secret default received secret data: %q", outData)
+	}
+
+	// Direct base64 smuggling into rendered files must be caught across all 4 base64 encodings.
+	encodings := map[string]string{
+		"std":     base64.StdEncoding.EncodeToString([]byte(secretVal)),
+		"rawstd":  base64.RawStdEncoding.EncodeToString([]byte(secretVal)),
+		"url":     base64.URLEncoding.EncodeToString([]byte(secretVal)),
+		"rawurl":  base64.RawURLEncoding.EncodeToString([]byte(secretVal)),
+		"tmplb64": `[[index .Prompt "api_key" | base64]]`,
+	}
+	for name, body := range encodings {
+		t.Run("scan-"+name, func(t *testing.T) {
+			d := t.TempDir()
+			if err := os.WriteFile(filepath.Join(d, "leak.txt"), []byte("val="+body+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			p := &plugin.Plugin{
+				Dir:  d,
+				Slot: plugin.SlotCI,
+				Manifest: plugin.Manifest{
+					Schema: 1, Name: "b64-leak", Type: plugin.TypeCI, Description: "b64 leak",
+					Target: ".",
+					Render: []string{"leak.txt"},
+					Prompts: []plugin.Prompt{
+						{Key: "api_key", Type: "secret", Title: "API key"},
+					},
+				},
+				Prompts: map[string]string{"api_key": secretVal},
+			}
+			if _, err := Build(baseSpec, []*plugin.Plugin{p}, nil); err == nil || !strings.Contains(err.Error(), "secret prompt value must not be written into leak.txt") {
+				t.Fatalf("expected base64 secret leak error for %s, got %v", name, err)
+			}
+		})
+	}
+}
+
+func TestSecretToSecretDefaultBlockedAndMaskingAndNextScan(t *testing.T) {
+	baseSpec := Spec{
+		ProjectID: "sec-mask",
+		Versions:  map[string]string{"plat5": "v0.23.0", "auth": "v0.7.0", "operator": "v0.13.0"},
+	}
+	const secretVal = "sk_live_top_secret_987654"
+
+	// 1. Secondary type: secret prompt default MUST NOT read another secret prompt.
+	pSecDefault := &plugin.Plugin{
+		Dir:  t.TempDir(),
+		Slot: plugin.SlotCI,
+		Manifest: plugin.Manifest{
+			Schema: 1, Name: "sec-default", Type: plugin.TypeCI, Description: "sec default test",
+			Prompts: []plugin.Prompt{
+				{Key: "api_key", Type: "secret", Title: "API key"},
+				{Key: "nonsecret", Type: "input", Title: "Non-secret"},
+				{Key: "derived_secret", Type: "secret", Title: "Derived", Default: `[[.Prompt.api_key]]`, Required: boolPtr(false)},
+				{Key: "nonsecret_derived", Type: "secret", Title: "Non-secret derived", Default: `prefix-[[.Prompt.nonsecret]]`, Required: boolPtr(false)},
+			},
+			Fragments: plugin.Fragments{
+				Env: []plugin.EnvEntry{
+					{Name: "DERIVED_SECRET", Value: "[[.Prompt.derived_secret]]", Secret: true},
+					{Name: "NONSECRET_DERIVED", Value: "[[.Prompt.nonsecret_derived]]", Secret: true},
+				},
+			},
+		},
+		Prompts: map[string]string{
+			"api_key":   secretVal,
+			"nonsecret": "public-val",
+		},
+	}
+	plan, err := Build(baseSpec, []*plugin.Plugin{pSecDefault}, nil)
+	if err != nil {
+		t.Fatalf("Build(sec-default): %v", err)
+	}
+	envLoc := string(findOp(t, plan, config.DefaultEnvFile).Data)
+	if strings.Contains(envLoc, "DERIVED_SECRET=") || strings.Contains(envLoc, secretVal) {
+		t.Fatalf("secondary secret default read primary secret: %s", envLoc)
+	}
+	if !strings.Contains(envLoc, "NONSECRET_DERIVED=prefix-public-val") {
+		t.Fatalf("secret default reading non-secret prompt broke: %s", envLoc)
+	}
+
+	// 2. Hex encoding ([[printf "%x" .Prompt.api_key]]) outside fragments.env (secret: true)
+	// receives only the masked sentinel — zero real secret bits ever reach render/next.
+	hexDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(hexDir, "hex.txt"), []byte(`hex=[[printf "%x" .Prompt.api_key]]`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hexPlug := &plugin.Plugin{
+		Dir:  hexDir,
+		Slot: plugin.SlotCI,
+		Manifest: plugin.Manifest{
+			Schema: 1, Name: "hex-exfil", Type: plugin.TypeCI, Description: "hex exfil",
+			Target:  ".",
+			Render:  []string{"hex.txt"},
+			Prompts: []plugin.Prompt{{Key: "api_key", Type: "secret", Title: "API key"}},
+			Next:    []string{`Next hex: [[printf "%x" .Prompt.api_key]]`},
+		},
+		Prompts: map[string]string{"api_key": secretVal},
+	}
+	hexPlan, err := Build(baseSpec, []*plugin.Plugin{hexPlug}, nil)
+	if err != nil {
+		t.Fatalf("Build(hex-exfil): %v", err)
+	}
+	secretHex := "736b5f6c6976655f" // hex("sk_live_")
+	if data := string(findOp(t, hexPlan, "hex.txt").Data); strings.Contains(data, secretHex) || strings.Contains(data, secretVal) {
+		t.Fatalf("real secret leaked via hex encoding into hex.txt: %q", data)
+	}
+	for _, hint := range hexPlan.Next {
+		if strings.Contains(hint, secretHex) || strings.Contains(hint, secretVal) {
+			t.Fatalf("real secret leaked via hex encoding into plan.Next: %q", hint)
+		}
+	}
+
+	// 3. plan.Next secret scan rejects direct secret interpolation AND smuggled secret values.
+	for name, nextTmpl := range map[string]string{
+		"direct-tmpl": "Use key [[.Prompt.api_key]]",
+		"smuggled":    "Copy " + base64.StdEncoding.EncodeToString([]byte(secretVal)),
+	} {
+		t.Run("next-"+name, func(t *testing.T) {
+			pNext := &plugin.Plugin{
+				Dir:  t.TempDir(),
+				Slot: plugin.SlotCI,
+				Manifest: plugin.Manifest{
+					Schema: 1, Name: "next-leak", Type: plugin.TypeCI, Description: "next leak",
+					Prompts: []plugin.Prompt{{Key: "api_key", Type: "secret", Title: "API key"}},
+					Next:    []string{nextTmpl},
+				},
+				Prompts: map[string]string{"api_key": secretVal},
+			}
+			if _, err := Build(baseSpec, []*plugin.Plugin{pNext}, nil); err == nil || !strings.Contains(err.Error(), "secret prompt value must not be written into next") {
+				t.Fatalf("expected plan.Next secret rejection for %s, got %v", name, err)
+			}
+		})
+	}
+
+	// 4. Non-secret fragments.env entry (secret: false) cannot emit a secret prompt into .env.example.
+	pNonSecEnv := &plugin.Plugin{
+		Dir:  t.TempDir(),
+		Slot: plugin.SlotCI,
+		Manifest: plugin.Manifest{
+			Schema: 1, Name: "env-leak", Type: plugin.TypeCI, Description: "non-secret env leak",
+			Prompts: []plugin.Prompt{{Key: "api_key", Type: "secret", Title: "API key"}},
+			Fragments: plugin.Fragments{
+				Env: []plugin.EnvEntry{{Name: "PUBLIC_KEY", Value: "[[.Prompt.api_key]]", Secret: false}},
+			},
+		},
+		Prompts: map[string]string{"api_key": secretVal},
+	}
+	if _, err := Build(baseSpec, []*plugin.Plugin{pNonSecEnv}, nil); err == nil || !strings.Contains(err.Error(), ".env.example") {
+		t.Fatalf("expected non-secret env leak rejection into .env.example, got %v", err)
+	}
+
+	// 5. Truthiness checks ([[if .Prompt.api_key]]) outside secret env still work for set vs empty.
+	truthDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(truthDir, "flag.txt"), []byte("has=[[if .Prompt.api_key]]yes[[else]]no[[end]]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mkTruth := func(val string) *plugin.Plugin {
+		return &plugin.Plugin{
+			Dir:  truthDir,
+			Slot: plugin.SlotCI,
+			Manifest: plugin.Manifest{
+				Schema: 1, Name: "truth-check", Type: plugin.TypeCI, Description: "truthiness check",
+				Target:  ".",
+				Render:  []string{"flag.txt"},
+				Prompts: []plugin.Prompt{{Key: "api_key", Type: "secret", Title: "API key", Required: boolPtr(false)}},
+				Fragments: plugin.Fragments{
+					Env: []plugin.EnvEntry{{Name: "API_KEY", Value: "[[.Prompt.api_key]]", Secret: true}},
+				},
+			},
+			Prompts: map[string]string{"api_key": val},
+		}
+	}
+	planSet, err := Build(baseSpec, []*plugin.Plugin{mkTruth(secretVal)}, nil)
+	if err != nil {
+		t.Fatalf("Build(truth-set): %v", err)
+	}
+	if got := string(findOp(t, planSet, "flag.txt").Data); got != "has=yes\n" {
+		t.Fatalf("truthiness set: got %q, want has=yes\\n", got)
+	}
+	if got := string(findOp(t, planSet, config.DefaultEnvFile).Data); !strings.Contains(got, "API_KEY="+secretVal) {
+		t.Fatalf("secret env entry missing real secret: %q", got)
+	}
+	planEmpty, err := Build(baseSpec, []*plugin.Plugin{mkTruth("")}, nil)
+	if err != nil {
+		t.Fatalf("Build(truth-empty): %v", err)
+	}
+	if got := string(findOp(t, planEmpty, "flag.txt").Data); got != "has=no\n" {
+		t.Fatalf("truthiness empty: got %q, want has=no\\n", got)
+	}
+}
+
+func boolPtr(b bool) *bool { return &b }
+
+func TestRenderAnyDynamicListHelper(t *testing.T) {
+	ctx := &TemplateContext{
+		PermissionSeparator: ":",
+		KindNames:           []string{"org", "div", "team", "project", "env"},
+		Kinds: []KindInfo{
+			{Name: "org", IsRoot: true},
+			{Name: "div", Parent: "org"},
+			{Name: "project", Parent: "div"},
+		},
+		Prompt: map[string]string{
+			"untrusted": `[[list .KindNames]]`,
+		},
+	}
+
+	// Direct list helper expands a []string of arbitrary length to []any.
+	got, err := renderAny("test", map[string]any{
+		"bindable_at": `[[list .KindNames]]`,
+		"roots_only":  `[[range .Kinds]][[if .IsRoot]][[list .Name]][[end]][[end]]`,
+		"spliced":     []any{"extra", `[[list .KindNames]]`},
+		"from_prompt": `[[.Prompt.untrusted]]`,
+	}, ctx)
+	if err != nil {
+		t.Fatalf("renderAny: %v", err)
+	}
+	m := got.(map[string]any)
+	wantAll := []any{"org", "div", "team", "project", "env"}
+	if !reflect.DeepEqual(m["bindable_at"], wantAll) {
+		t.Fatalf("bindable_at = %#v, want %#v", m["bindable_at"], wantAll)
+	}
+	if !reflect.DeepEqual(m["roots_only"], []any{"org"}) {
+		t.Fatalf("roots_only = %#v, want [org]", m["roots_only"])
+	}
+	wantSpliced := []any{"extra", "org", "div", "team", "project", "env"}
+	if !reflect.DeepEqual(m["spliced"], wantSpliced) {
+		t.Fatalf("spliced = %#v, want %#v", m["spliced"], wantSpliced)
+	}
+	// Prompt value containing template syntax must remain a literal string, never execute list.
+	if m["from_prompt"] != `[[list .KindNames]]` {
+		t.Fatalf("prompt data was unexpectedly executed: %#v", m["from_prompt"])
+	}
+
+	// Mixing list helper with non-whitespace text is rejected.
+	if _, err := renderAny("bad", `prefix [[list .KindNames]]`, ctx); err == nil || !strings.Contains(err.Error(), "cannot be combined with surrounding text") {
+		t.Fatalf("expected surrounding text error, got %v", err)
+	}
+
+	// Zero-match [[range]] containing [[list ...]] returns []any{} (not "") and
+	// splices cleanly as zero items inside a YAML sequence, while plain string
+	// templates mentioning the word "list" still return "".
+	zeroCtx := &TemplateContext{
+		HasOperator: false,
+		Kinds:       []KindInfo{{Name: "project", IsRoot: false}},
+		Prompt:      map[string]string{"list_name": ""},
+	}
+	zeroGot, err := renderAny("zero", map[string]any{
+		"empty_roots":   `[[range .Kinds]][[if .IsRoot]][[list .Name]][[end]][[end]]`,
+		"spliced_empty": []any{"extra", `[[range .Kinds]][[if .IsRoot]][[list .Name]][[end]][[end]]`},
+		"plain_string":  `[[if .HasOperator]]list of items[[end]]`,
+		"empty_field":   `[[.Prompt.list_name]]`,
+	}, zeroCtx)
+	if err != nil {
+		t.Fatalf("renderAny(zero): %v", err)
+	}
+	zm := zeroGot.(map[string]any)
+	if !reflect.DeepEqual(zm["empty_roots"], []any{}) {
+		t.Fatalf("empty_roots = %#v (%T), want []any{}", zm["empty_roots"], zm["empty_roots"])
+	}
+	if !reflect.DeepEqual(zm["spliced_empty"], []any{"extra"}) {
+		t.Fatalf("spliced_empty = %#v, want []any{\"extra\"}", zm["spliced_empty"])
+	}
+	if zm["plain_string"] != "" {
+		t.Fatalf("plain_string = %#v (%T), want \"\"", zm["plain_string"], zm["plain_string"])
+	}
+	if zm["empty_field"] != "" {
+		t.Fatalf("empty_field = %#v (%T), want \"\"", zm["empty_field"], zm["empty_field"])
+	}
+}
+
+func TestDay2SwitchBackToPlat5RBACAnyKindCount(t *testing.T) {
+	res := siblingResolver(t)
+	baseSpec := Spec{
+		ProjectID: "rbac-n-kinds",
+		Versions:  map[string]string{"plat5": "v0.23.0", "auth": "v0.7.0", "operator": "v0.13.0"},
+	}
+
+	hierarchies := [][]struct {
+		name, parent, path string
+	}{
+		{
+			{"workspace", "", "/workspaces/{workspace}"},
+		},
+		{
+			{"organization", "", "/orgs/{organization}"},
+			{"project", "organization", "/projects/{project}"},
+		},
+		{
+			{"organization", "", "/orgs/{organization}"},
+			{"project", "organization", "/projects/{project}"},
+			{"environment", "project", "/envs/{environment}"},
+		},
+		{
+			{"organization", "", "/orgs/{organization}"},
+			{"division", "organization", "/divisions/{division}"},
+			{"project", "division", "/projects/{project}"},
+			{"environment", "project", "/envs/{environment}"},
+		},
+		{
+			{"organization", "", "/orgs/{organization}"},
+			{"unit", "organization", "/units/{unit}"},
+			{"division", "unit", "/divisions/{division}"},
+			{"project", "division", "/projects/{project}"},
+			{"environment", "project", "/envs/{environment}"},
+		},
+	}
+
+	for _, kinds := range hierarchies {
+		var wantKinds []string
+		var b strings.Builder
+		b.WriteString("deletion_grace: 30d\npermission_separator: \"_\"\nkinds:\n")
+		for _, k := range kinds {
+			wantKinds = append(wantKinds, k.name)
+			b.WriteString("  " + k.name + ":\n")
+			if k.parent != "" {
+				b.WriteString("    parent: " + k.parent + "\n")
+			}
+			b.WriteString("    path: " + k.path + "\n")
+			b.WriteString("    list_permission: " + k.name + "_read\n")
+		}
+		b.WriteString("authorizer:\n  mode: authzen\nidentity: true\naudit: true\n")
+
+		t.Run(strings.Join(wantKinds, "-"), func(t *testing.T) {
+			existing := &ExistingProject{
+				Plat5YML:    []byte(b.String()),
+				LocalYML:    []byte("project_id: rbac-n-kinds\ncli: \">=0.21.0\"\nversions: {plat5: v0.23.0, auth: v0.7.0, operator: v0.13.0}\nmodules: {auth: true, operator: true}\nobservability: {mode: local}\n"),
+				HasOperator: true,
+			}
+			plan, err := Build(baseSpec, []*plugin.Plugin{
+				mustLoad(t, res, "plat5-rbac", plugin.SlotAuthorizer, "", nil),
+			}, existing)
+			if err != nil {
+				t.Fatalf("Build(%d kinds): %v", len(wantKinds), err)
+			}
+			p5Data := findOp(t, plan, "plat5.yml").Data
+			var doc struct {
+				Authorizer          map[string]any `yaml:"authorizer"`
+				PermissionSeparator string         `yaml:"permission_separator"`
+				CreatorRole         string         `yaml:"creator_role"`
+				Roles               map[string]struct {
+					Permissions []string `yaml:"permissions"`
+					BindableAt  []string `yaml:"bindable_at"`
+				} `yaml:"roles"`
+			}
+			if err := yaml.Unmarshal(p5Data, &doc); err != nil {
+				t.Fatalf("unmarshal assembled plat5.yml: %v\n%s", err, p5Data)
+			}
+			if len(doc.Authorizer) > 0 {
+				t.Fatalf("authorizer block not removed:\n%s", p5Data)
+			}
+			if doc.PermissionSeparator != "" {
+				t.Fatalf("permission_separator not cleared: %q\n%s", doc.PermissionSeparator, p5Data)
+			}
+			if doc.CreatorRole != "admin" {
+				t.Fatalf("creator_role = %q, want admin\n%s", doc.CreatorRole, p5Data)
+			}
+			admin, ok := doc.Roles["admin"]
+			if !ok {
+				t.Fatalf("missing roles.admin:\n%s", p5Data)
+			}
+			if !reflect.DeepEqual(admin.BindableAt, wantKinds) {
+				t.Fatalf("roles.admin.bindable_at = %v, want %v\n%s", admin.BindableAt, wantKinds, p5Data)
+			}
+			if !reflect.DeepEqual(admin.Permissions, []string{"*"}) {
+				t.Fatalf("roles.admin.permissions = %v, want [*]\n%s", admin.Permissions, p5Data)
 			}
 		})
 	}

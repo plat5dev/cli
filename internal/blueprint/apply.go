@@ -68,13 +68,17 @@ func (p *Plan) Apply(dir string, force bool) ([]string, error) {
 	// Pre-flight all ops before modifying disk.
 	targets := make([]string, len(p.Ops))
 	for i, op := range p.Ops {
-		allowGH := op.AllowDotGitHub || strings.HasPrefix(op.Path, ".github/")
+		allowGH := op.AllowDotGitHub
 		if err := plugin.ValidateSafeRelPath("plan path", op.Path, allowGH, false); err != nil {
 			return nil, fmt.Errorf("plan path %q: %w", op.Path, err)
 		}
 		target := filepath.Join(absRoot, filepath.FromSlash(op.Path))
-		if err := fsutil.CheckNoSymlinkTarget(absRoot, target); err != nil {
+		_, slashRealRel, err := fsutil.ResolveNoSymlinkTarget(absRoot, target)
+		if err != nil {
 			return nil, fmt.Errorf("plan path %q: %w", op.Path, err)
+		}
+		if err := plugin.ValidateSafeRelPath("plan path", slashRealRel, allowGH, false); err != nil {
+			return nil, fmt.Errorf("plan path %q (resolves to %q): %w", op.Path, slashRealRel, err)
 		}
 		if !force && op.Kind == OpCreate {
 			if _, err := os.Lstat(target); err == nil {

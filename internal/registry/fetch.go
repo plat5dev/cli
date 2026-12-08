@@ -73,10 +73,11 @@ func (r *Resolver) localCheckout(src string) string {
 	}
 	if r.SourcesDir != "" {
 		repo, _, _ := splitRepoSubdirRef(src)
-		if rest, ok := strings.CutPrefix(repo, "plat5dev/"); ok && !strings.Contains(rest, "/") {
-			cand := filepath.Join(r.SourcesDir, rest)
-			if fi, err := os.Stat(cand); err == nil && fi.IsDir() {
-				return cand
+		if rest, ok := strings.CutPrefix(repo, "plat5dev/"); ok && isSafeLocalRepoName(rest) {
+			if cand, err := fsutil.EnsureWithin(r.SourcesDir, rest); err == nil {
+				if fi, err := os.Stat(cand); err == nil && fi.IsDir() {
+					return cand
+				}
 			}
 		}
 	}

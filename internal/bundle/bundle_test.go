@@ -241,6 +241,11 @@ func TestCoreEnv(t *testing.T) {
 		"AUDIT_MODE: ${AUDIT_MODE:-sync}",
 		"UPSTREAM_SIGNING_KEY: ${UPSTREAM_SIGNING_KEY:-}",
 		"UPSTREAM_SIGNING_KEY_ID: ${UPSTREAM_SIGNING_KEY_ID:-}",
+		"UPSTREAM_SIGNING_PUBLIC_KEYS: ${UPSTREAM_SIGNING_PUBLIC_KEYS:-}",
+		"OPERATOR_SIGNING_PUBLIC_KEYS: ${OPERATOR_SIGNING_PUBLIC_KEYS:-}",
+		"UPSTREAM_SIGNING_AUTHORITIES: ${UPSTREAM_SIGNING_AUTHORITIES:-}",
+		"REQUIRE_UPSTREAM_SIGNATURE: ${REQUIRE_UPSTREAM_SIGNATURE:-false}",
+		"AUTHORIZER_AUTH_SCHEME: ${AUTHORIZER_AUTH_SCHEME:-}",
 	} {
 		if !strings.Contains(core, want) {
 			t.Errorf("core.yml lacks %q", want)
@@ -248,6 +253,26 @@ func TestCoreEnv(t *testing.T) {
 	}
 	if n := strings.Count(core, "IDENTITY_INTERNAL_URL: http://identity:3001"); n != 2 {
 		t.Errorf("IDENTITY_INTERNAL_URL is set %d times, want the gateway and the control plane", n)
+	}
+	if n := strings.Count(core, "UPSTREAM_SIGNING_PUBLIC_KEYS: ${UPSTREAM_SIGNING_PUBLIC_KEYS:-}"); n != 2 {
+		t.Errorf("UPSTREAM_SIGNING_PUBLIC_KEYS is set %d times, want identity and audit", n)
+	}
+	if n := strings.Count(core, "OPERATOR_SIGNING_PUBLIC_KEYS: ${OPERATOR_SIGNING_PUBLIC_KEYS:-}"); n != 2 {
+		t.Errorf("OPERATOR_SIGNING_PUBLIC_KEYS is set %d times, want identity and audit", n)
+	}
+	opData, _ := content.ReadFile("stack/operator.yml")
+	op := string(opData)
+	for _, want := range []string{
+		"OPERATOR_UPSTREAM_SIGNING_KEY: ${OPERATOR_UPSTREAM_SIGNING_KEY:-}",
+		"OPERATOR_UPSTREAM_SIGNING_KEY_ID: ${OPERATOR_UPSTREAM_SIGNING_KEY_ID:-}",
+		"OPERATOR_SIGNING_PUBLIC_KEYS: ${OPERATOR_SIGNING_PUBLIC_KEYS:-}",
+		"UPSTREAM_SIGNING_AUTHORITIES: ${UPSTREAM_SIGNING_AUTHORITIES:-}",
+		"REQUIRE_UPSTREAM_SIGNATURE: ${REQUIRE_UPSTREAM_SIGNATURE:-false}",
+		"AUTHORIZER_AUTH_SCHEME: ${OPERATOR_AUTHORIZER_AUTH_SCHEME:-}",
+	} {
+		if !strings.Contains(op, want) {
+			t.Errorf("operator.yml lacks %q", want)
+		}
 	}
 }
 
@@ -265,6 +290,7 @@ func TestCoreEnvMatchesPlat5(t *testing.T) {
 		"OTEL_EXPORTER_OTLP_HEADERS": true,
 		"UPSTREAM_SIGNING_KEY":       true,
 		"UPSTREAM_SIGNING_KEY_ID":    true,
+		"AUTHORIZER_AUTH_SCHEME":     true,
 	}
 	for svc, env := range cli {
 		known, ok := plat5[svc]
@@ -306,6 +332,10 @@ func TestOperatorEnvMatchesOperator(t *testing.T) {
 		"OTEL_RESOURCE_ATTRIBUTES":         true,
 		"OPERATOR_UPSTREAM_SIGNING_KEY":    true,
 		"OPERATOR_UPSTREAM_SIGNING_KEY_ID": true,
+		"OPERATOR_SIGNING_PUBLIC_KEYS":     true,
+		"UPSTREAM_SIGNING_AUTHORITIES":     true,
+		"REQUIRE_UPSTREAM_SIGNATURE":       true,
+		"AUTHORIZER_AUTH_SCHEME":           true,
 	}
 	overrideAuth := map[string]bool{
 		"AUTH_ISSUER":               true,

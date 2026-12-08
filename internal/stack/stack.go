@@ -210,6 +210,7 @@ func (s *Stack) InfraRunnerFor(file string) compose.Runner {
 		ProjectName: s.Config.InfraComposeProject,
 		Files:       []string{file},
 		Env:         s.InfraEnv(),
+		StripEnv:    InfraStrippedSecrets(),
 	}
 }
 
@@ -229,6 +230,7 @@ func (s *Stack) AppRunnerFor(file string) compose.Runner {
 		ProjectName: s.Config.AppComposeProject,
 		Files:       []string{file},
 		Env:         s.AppEnv(),
+		StripEnv:    AppStrippedSecrets(),
 	}
 }
 

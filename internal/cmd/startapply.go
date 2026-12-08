@@ -22,6 +22,13 @@ import (
 // revision 0, prints only the summary: the whole config is new. A blocked plan
 // is printed and refused. Then it reports where gateway and identity replicas stand.
 func applyForStart(ctx context.Context, client *controlplane.Client, cfg *plat5proj.LoadedConfig, w io.Writer) error {
+	if client == nil || !config.IsLoopbackURL(client.BaseURL) {
+		baseURL := ""
+		if client != nil {
+			baseURL = client.BaseURL
+		}
+		return fmt.Errorf("plat5 start refuses to apply to non-loopback control plane %q (use plat5 apply for remote deployments)", baseURL)
+	}
 	p, err := client.DryRunContext(ctx, cfg.Flat)
 	if err != nil {
 		return explain(cfg, err)

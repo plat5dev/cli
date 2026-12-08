@@ -7,7 +7,7 @@ require (
 	github.com/charmbracelet/bubbletea v1.3.6
 	github.com/charmbracelet/huh v1.0.0
 	github.com/charmbracelet/lipgloss v1.1.0
-	github.com/plat5dev/plat5 v0.23.1
+	github.com/plat5dev/plat5 v0.24.0
 	github.com/spf13/cobra v1.9.1
 	golang.org/x/term v0.48.0
 	gopkg.in/yaml.v3 v3.0.1

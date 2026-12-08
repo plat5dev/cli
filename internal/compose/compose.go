@@ -28,6 +28,9 @@ type Runner struct {
 	Files []string
 	// Env is applied to every invocation, over the process environment.
 	Env []string
+	// StripEnv names environment variables to remove from both the inherited
+	// process environment and Env before invoking docker compose.
+	StripEnv []string
 	// Quiet sends output nowhere; for probes.
 	Quiet bool
 	// Output, when set, takes stdout and stderr in place of the terminal.
@@ -68,20 +71,33 @@ func (r Runner) cmd(args ...string) *exec.Cmd {
 		c.Stderr = os.Stderr
 		c.Stdin = os.Stdin
 	}
-	if len(r.Env) > 0 {
-		c.Env = overlayEnv(os.Environ(), r.Env)
+	if len(r.Env) > 0 || len(r.StripEnv) > 0 {
+		c.Env = r.EffectiveEnv()
 	}
 	return c
 }
 
-// overlayEnv returns base with overlay keys replaced. Overlay wins, including
-// over a stale shell value of the same name. Duplicate overlay keys keep the last.
-func overlayEnv(base, overlay []string) []string {
+// EffectiveEnv returns the exact environment passed to docker compose when
+// Env or StripEnv is set: os.Environ() with StripEnv keys removed and Env overlaid.
+func (r Runner) EffectiveEnv() []string {
+	return overlayEnv(os.Environ(), r.Env, r.StripEnv)
+}
+
+// overlayEnv returns base with strip keys removed and overlay keys replaced.
+// Strip wins over both base and overlay so stripped secrets never leak from
+// os.Environ(). Overlay wins over base, and duplicate overlay keys keep the last.
+func overlayEnv(base, overlay, strip []string) []string {
+	stripped := make(map[string]bool, len(strip))
+	for _, k := range strip {
+		if k != "" {
+			stripped[k] = true
+		}
+	}
 	over := make(map[string]string, len(overlay))
 	order := make([]string, 0, len(overlay))
 	for _, e := range overlay {
 		k, v, ok := strings.Cut(e, "=")
-		if !ok || k == "" {
+		if !ok || k == "" || stripped[k] {
 			continue
 		}
 		if _, seen := over[k]; !seen {
@@ -92,6 +108,9 @@ func overlayEnv(base, overlay []string) []string {
 	out := make([]string, 0, len(base)+len(order))
 	for _, e := range base {
 		if k, _, ok := strings.Cut(e, "="); ok {
+			if stripped[k] {
+				continue
+			}
 			if _, drop := over[k]; drop {
 				continue
 			}

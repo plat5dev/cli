@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"text/template"
+	"text/template/parse"
 
 	"github.com/plat5dev/cli/internal/config"
 	"github.com/plat5dev/cli/internal/plugin"
@@ -58,6 +59,12 @@ func templateContext(spec Spec, p *plugin.Plugin, permSep string, selected map[s
 }
 
 func resolvePrompts(p *plugin.Plugin, ctx *TemplateContext) (map[string]string, error) {
+	secretKeys := map[string]bool{}
+	for _, pr := range p.Manifest.Prompts {
+		if pr.Type == "secret" {
+			secretKeys[pr.Key] = true
+		}
+	}
 	out := map[string]string{}
 	ctx.Prompt = out
 	for _, pr := range p.Manifest.Prompts {
@@ -67,7 +74,15 @@ func resolvePrompts(p *plugin.Plugin, ctx *TemplateContext) (map[string]string, 
 		}
 		val := strings.TrimSpace(p.Prompts[pr.Key])
 		if val == "" && pr.Default != "" {
-			rendered, err := renderString(p.Manifest.Name+":prompt."+pr.Key, pr.Default, ctx)
+			cp := *ctx
+			filtered := make(map[string]string, len(out))
+			for k, v := range out {
+				if !secretKeys[k] {
+					filtered[k] = v
+				}
+			}
+			cp.Prompt = filtered
+			rendered, err := renderString(p.Manifest.Name+":prompt."+pr.Key, pr.Default, &cp)
 			if err != nil {
 				return nil, err
 			}
@@ -95,11 +110,8 @@ func RenderPromptDefault(pluginName, key, defaultTmpl string, answered map[strin
 	return renderString(pluginName+":prompt."+key, defaultTmpl, ctx)
 }
 
-func renderString(name, src string, ctx *TemplateContext) (string, error) {
-	if !strings.Contains(src, "[[") {
-		return src, nil
-	}
-	funcs := template.FuncMap{
+func templateFuncs(ctx *TemplateContext) template.FuncMap {
+	return template.FuncMap{
 		"lower":      strings.ToLower,
 		"upper":      strings.ToUpper,
 		"trimSuffix": strings.TrimSuffix,
@@ -108,7 +120,13 @@ func renderString(name, src string, ctx *TemplateContext) (string, error) {
 		"perm":       ctx.Perm,
 		"base64":     func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) },
 	}
-	t, err := template.New(name).Delims("[[", "]]").Funcs(funcs).Option("missingkey=zero").Parse(src)
+}
+
+func renderString(name, src string, ctx *TemplateContext) (string, error) {
+	if !strings.Contains(src, "[[") {
+		return src, nil
+	}
+	t, err := template.New(name).Delims("[[", "]]").Funcs(templateFuncs(ctx)).Option("missingkey=zero").Parse(src)
 	if err != nil {
 		return "", fmt.Errorf("template %s: %w", name, err)
 	}
@@ -119,10 +137,107 @@ func renderString(name, src string, ctx *TemplateContext) (string, error) {
 	return buf.String(), nil
 }
 
+// renderValue renders a YAML fragment scalar string, additionally supporting
+// the `list` helper so fragments can emit dynamic YAML sequences of arbitrary
+// length (for example `bindable_at: '[[list .KindNames]]'` or inside `[[range]]`).
+func renderValue(name, src string, ctx *TemplateContext) (any, error) {
+	if !strings.Contains(src, "[[") {
+		return src, nil
+	}
+	captured := make([]any, 0)
+	hasCaptured := false
+	funcs := templateFuncs(ctx)
+	funcs["list"] = func(items ...any) string {
+		hasCaptured = true
+		for _, item := range items {
+			switch v := item.(type) {
+			case []string:
+				for _, s := range v {
+					captured = append(captured, s)
+				}
+			case []any:
+				captured = append(captured, v...)
+			default:
+				captured = append(captured, v)
+			}
+		}
+		return ""
+	}
+	t, err := template.New(name).Delims("[[", "]]").Funcs(funcs).Option("missingkey=zero").Parse(src)
+	if err != nil {
+		return nil, fmt.Errorf("template %s: %w", name, err)
+	}
+	var buf bytes.Buffer
+	if err := t.Execute(&buf, ctx); err != nil {
+		return nil, fmt.Errorf("template %s: %w", name, err)
+	}
+	if hasCaptured {
+		if strings.TrimSpace(buf.String()) != "" {
+			return nil, fmt.Errorf("template %s: list helper cannot be combined with surrounding text", name)
+		}
+		return captured, nil
+	}
+	if strings.TrimSpace(buf.String()) == "" && t.Tree != nil && templateCallsFunc(t.Root, "list") {
+		return []any{}, nil
+	}
+	return buf.String(), nil
+}
+
+func templateCallsFunc(node parse.Node, fn string) bool {
+	if node == nil {
+		return false
+	}
+	switch n := node.(type) {
+	case *parse.ListNode:
+		if n == nil {
+			return false
+		}
+		for _, child := range n.Nodes {
+			if templateCallsFunc(child, fn) {
+				return true
+			}
+		}
+	case *parse.ActionNode:
+		return templateCallsFunc(n.Pipe, fn)
+	case *parse.PipeNode:
+		if n == nil {
+			return false
+		}
+		for _, cmd := range n.Cmds {
+			if templateCallsFunc(cmd, fn) {
+				return true
+			}
+		}
+	case *parse.CommandNode:
+		if n == nil {
+			return false
+		}
+		for _, arg := range n.Args {
+			if id, ok := arg.(*parse.IdentifierNode); ok && id.Ident == fn {
+				return true
+			}
+			if templateCallsFunc(arg, fn) {
+				return true
+			}
+		}
+	case *parse.ChainNode:
+		return templateCallsFunc(n.Node, fn)
+	case *parse.IfNode:
+		return templateCallsFunc(n.Pipe, fn) || templateCallsFunc(n.List, fn) || templateCallsFunc(n.ElseList, fn)
+	case *parse.RangeNode:
+		return templateCallsFunc(n.Pipe, fn) || templateCallsFunc(n.List, fn) || templateCallsFunc(n.ElseList, fn)
+	case *parse.WithNode:
+		return templateCallsFunc(n.Pipe, fn) || templateCallsFunc(n.List, fn) || templateCallsFunc(n.ElseList, fn)
+	case *parse.TemplateNode:
+		return templateCallsFunc(n.Pipe, fn)
+	}
+	return false
+}
+
 func renderAny(name string, v any, ctx *TemplateContext) (any, error) {
 	switch t := v.(type) {
 	case string:
-		return renderString(name, t, ctx)
+		return renderValue(name, t, ctx)
 	case map[string]any:
 		out := make(map[string]any, len(t))
 		for k, val := range t {
@@ -141,13 +256,19 @@ func renderAny(name string, v any, ctx *TemplateContext) (any, error) {
 		}
 		return out, nil
 	case []any:
-		out := make([]any, len(t))
-		for i, item := range t {
+		out := make([]any, 0, len(t))
+		for _, item := range t {
 			rv, err := renderAny(name, item, ctx)
 			if err != nil {
 				return nil, err
 			}
-			out[i] = rv
+			if _, wasString := item.(string); wasString {
+				if expanded, ok := rv.([]any); ok {
+					out = append(out, expanded...)
+					continue
+				}
+			}
+			out = append(out, rv)
 		}
 		return out, nil
 	default:

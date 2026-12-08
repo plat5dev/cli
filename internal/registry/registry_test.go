@@ -1,6 +1,9 @@
 package registry
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
@@ -11,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/plat5dev/cli/internal/config"
 	"github.com/plat5dev/cli/internal/plugin"
 )
 
@@ -52,7 +54,7 @@ func TestValidateAndResolveSiblingRegistry(t *testing.T) {
 		t.Fatalf("registry validation problems:\n%s", strings.Join(problems, "\n"))
 	}
 
-	res := &Resolver{SourcesDir: root, CLIVersion: config.SchemaVersion}
+	res := &Resolver{SourcesDir: root, CLIVersion: "0.23.0"}
 	for _, tc := range []struct {
 		ref      string
 		wantType string
@@ -245,4 +247,177 @@ func TestFetchCachedArchiveRemovesStaleETagOn200WithoutETag(t *testing.T) {
 	if lastIfNoneMatch != "" {
 		t.Fatalf("call 3 sent stale If-None-Match %q", lastIfNoneMatch)
 	}
+}
+
+func TestValidateDirWithSourcesOffline(t *testing.T) {
+	ws := t.TempDir()
+	regDir := filepath.Join(ws, "registry")
+	tmplSvcDir := filepath.Join(ws, "templates", "services", "demo-svc")
+	if err := os.MkdirAll(regDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(tmplSvcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	regYML := `schema: 1
+name: test
+entries:
+  - id: demo-svc
+    type: service
+    description: Demo service
+    versions:
+      - version: 1.0.0
+        cli: ">=0.21.0"
+        source: plat5dev/templates//services/demo-svc@v0.1.0
+  - id: third-party
+    type: service
+    description: Remote third-party entry skipped offline
+    versions:
+      - version: 1.0.0
+        cli: ">=0.21.0"
+        source: acme/plugins//services/foo@v1.0.0
+`
+	if err := os.WriteFile(filepath.Join(regDir, IndexFileName), []byte(regYML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svcManifest := `schema: 1
+name: demo-svc
+type: service
+description: Demo service
+cli: ">=0.21.0"
+`
+	if err := os.WriteFile(filepath.Join(tmplSvcDir, plugin.ManifestName), []byte(svcManifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Valid sibling checkout passes offline (and third-party remote source is skipped without network).
+	problems, err := ValidateDirWithSources(regDir, ws)
+	if err != nil || len(problems) > 0 {
+		t.Fatalf("ValidateDirWithSources(valid): err=%v problems=%v", err, problems)
+	}
+
+	// Corrupting the sibling template manifest is caught offline when sourcesDir is supplied.
+	if err := os.WriteFile(filepath.Join(tmplSvcDir, plugin.ManifestName), []byte("schema: 1\nname: wrong-name\ntype: service\ndescription: x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	problems, err = ValidateDirWithSources(regDir, ws)
+	if err != nil || len(problems) != 1 || !strings.Contains(problems[0], "registry id") {
+		t.Fatalf("expected manifest name mismatch problem, got err=%v problems=%v", err, problems)
+	}
+
+	// Without sourcesDir, external entries are cleanly skipped offline.
+	problems, err = ValidateDir(regDir)
+	if err != nil || len(problems) > 0 {
+		t.Fatalf("ValidateDir(no sources): err=%v problems=%v", err, problems)
+	}
+}
+
+func TestResolveLocalSourceDirAndLocalCheckoutRejectTraversal(t *testing.T) {
+	parent := t.TempDir()
+	sourcesDir := filepath.Join(parent, "ws")
+	validSub := filepath.Join(sourcesDir, "templates", "services", "demo-svc")
+	outsideFoo := filepath.Join(parent, "foo")
+	outsideOther := filepath.Join(parent, "other")
+	for _, d := range []string{validSub, outsideFoo, outsideOther} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outsideOther, filepath.Join(sourcesDir, "escape-link")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Valid plat5dev/<repo>//<subdir> resolves cleanly inside sourcesDir.
+	got, found, err := ResolveLocalSourceDir(sourcesDir, "plat5dev/templates//services/demo-svc@v1.0.0")
+	if err != nil || !found || got == "" {
+		t.Fatalf("expected valid local source resolution, got dir=%q found=%v err=%v", got, found, err)
+	}
+
+	res := &Resolver{SourcesDir: sourcesDir}
+	if lc := res.localCheckout("plat5dev/templates"); lc == "" {
+		t.Fatal("expected localCheckout(plat5dev/templates) to succeed")
+	}
+
+	badSources := []string{
+		"plat5dev/..",
+		"plat5dev/.",
+		"plat5dev/..//foo",
+		`plat5dev/..\other`,
+		"plat5dev/",
+		"plat5dev/escape-link",
+		"plat5dev/bad$name",
+	}
+	for _, src := range badSources {
+		t.Run(src, func(t *testing.T) {
+			dir, _, err := ResolveLocalSourceDir(sourcesDir, src)
+			if err == nil || dir != "" {
+				t.Fatalf("ResolveLocalSourceDir(%q) = (%q, err=%v), want error and empty dir", src, dir, err)
+			}
+			if lc := res.localCheckout(src); lc != "" {
+				t.Fatalf("localCheckout(%q) = %q, want empty string", src, lc)
+			}
+		})
+	}
+}
+
+func TestExtractTarGzRejectsPAXFloodAndDecompressedBomb(t *testing.T) {
+	// 1. PAX global header flooding (> maxArchiveEntries) must fail the entry limit.
+	t.Run("pax-global-header-flood", func(t *testing.T) {
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(gz)
+		for i := 0; i < maxArchiveEntries+1; i++ {
+			if err := tw.WriteHeader(&tar.Header{
+				Typeflag:   tar.TypeXGlobalHeader,
+				PAXRecords: map[string]string{"comment": "flood"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
+		err := extractTarGz(bytes.NewReader(buf.Bytes()), t.TempDir())
+		if err == nil || !strings.Contains(err.Error(), "entry safety limit") {
+			t.Fatalf("expected entry safety limit error for PAX flood, got %v", err)
+		}
+	})
+
+	// 2. Decompressed stream exceeding maxDecompressedBytes (e.g. bloated PAX TypeXHeader)
+	// must fail the decompressed safety limit even when extracted file bytes are tiny.
+	t.Run("pax-xheader-decompressed-bomb", func(t *testing.T) {
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(gz)
+		bigComment := strings.Repeat("A", 32*1024)
+		for i := 0; i < 4; i++ {
+			if err := tw.WriteHeader(&tar.Header{
+				Name:       "pkg/file.txt",
+				Typeflag:   tar.TypeReg,
+				Mode:       0o644,
+				Size:       2,
+				Format:     tar.FormatPAX,
+				PAXRecords: map[string]string{"comment": bigComment},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tw.Write([]byte("ok")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
+		// Total extracted bytes = 8, total entries = 4, but decompressed tar stream > 128 KiB.
+		err := extractTarGzWithLimits(bytes.NewReader(buf.Bytes()), t.TempDir(), 100, 1<<20, 64*1024)
+		if err == nil || !strings.Contains(err.Error(), "decompressed safety limit") {
+			t.Fatalf("expected decompressed safety limit error, got %v", err)
+		}
+	})
 }

@@ -200,6 +200,7 @@ Using `[[ ]]` instead of `{{ }}` avoids delimiter collisions with GitHub Actions
 | `.HasAuthorizer` | `bool` | Whether an external AuthZEN `authorizer:` is configured in `plat5.yml` |
 | `.ManagesRoles` | `bool` | Whether Plat5 manages `roles:` (true for built-in RBAC and `authorizer` + `roles` like Cerbos; false for standalone `authorizer` without `roles` like Topaz) |
 | `lower`, `upper`, `trimSuffix`, `trimPrefix`, `join`, `perm`, `base64` | funcs | Standard string and encoding helpers |
+| `list` | func | Fragment-only helper that emits a dynamic YAML sequence from slices or values (e.g. `bindable_at: '[[list .KindNames]]'`) |
 
 ## `fragments`
 

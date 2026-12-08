@@ -27,10 +27,6 @@ func loadConfig() (config.Resolved, error) {
 	return config.Load(config.Overrides{})
 }
 
-func loadConfigWithOverrides(o config.Overrides) (config.Resolved, error) {
-	return config.Load(o)
-}
-
 func loadLocalProjectIfPresent(urlOverride string) (*config.Resolved, error) {
 	cfg, err := config.Load(config.Overrides{ControlPlaneURL: urlOverride})
 	if err == nil {

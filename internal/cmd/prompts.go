@@ -233,7 +233,7 @@ func collectPromptsAndVerify(ctx context.Context, plugins []*plugin.Plugin, opts
 
 			verifyOpts := wizard.VerifyOptions{}
 			if secretKeys := wizard.VerifySecretKeys(p); len(secretKeys) > 0 {
-				allow, err := confirmSecretVerify(p, secretKeys)
+				allow, confirmedOrigin, err := confirmSecretVerify(p, secretKeys)
 				if err != nil {
 					return err
 				}
@@ -241,7 +241,12 @@ func collectPromptsAndVerify(ctx context.Context, plugins []*plugin.Plugin, opts
 					fmt.Printf("  ○ Skipped verify for %s.\n", p.Manifest.Name)
 					break
 				}
-				verifyOpts.AllowSecrets = true
+				allowed := make(map[string]bool, len(secretKeys))
+				for _, k := range secretKeys {
+					allowed[k] = true
+				}
+				verifyOpts.AllowedSecretKeys = allowed
+				verifyOpts.ExpectedOrigin = confirmedOrigin
 			}
 
 			_, action, err := wizard.RunVerifySpinnerWithOptions(p, verifyOpts)
@@ -263,18 +268,21 @@ func collectPromptsAndVerify(ctx context.Context, plugins []*plugin.Plugin, opts
 	return nil
 }
 
-// confirmSecretVerify displays the masked verify URL, secret prompt keys, and
-// header names, requiring explicit interactive confirmation before sending any
-// type: secret prompt over HTTP (C4-4).
-func confirmSecretVerify(p *plugin.Plugin, secretKeys []string) (bool, error) {
-	previewURL := wizard.VerifyPreviewURL(p)
+// confirmSecretVerify displays the masked verify URL, confirmed target origin,
+// secret prompt keys, and header names, requiring explicit interactive
+// confirmation before sending any type: secret prompt over HTTP (C4-4).
+func confirmSecretVerify(p *plugin.Plugin, secretKeys []string) (bool, string, error) {
+	previewURL, origin, err := wizard.VerifyPreview(p, secretKeys)
+	if err != nil {
+		return false, "", fmt.Errorf("verify %s: %w", p.Manifest.Name, err)
+	}
 	var headerNames []string
 	for k := range p.Manifest.Verify.Headers {
 		headerNames = append(headerNames, k)
 	}
 	sort.Strings(headerNames)
 
-	desc := fmt.Sprintf("URL: %s\nSecrets: %s", previewURL, strings.Join(secretKeys, ", "))
+	desc := fmt.Sprintf("URL: %s\nOrigin: %s\nSecrets: %s", previewURL, origin, strings.Join(secretKeys, ", "))
 	if len(headerNames) > 0 {
 		desc += "\nHeaders: " + strings.Join(headerNames, ", ")
 	}
@@ -287,9 +295,25 @@ func confirmSecretVerify(p *plugin.Plugin, secretKeys []string) (bool, error) {
 		Negative("Skip").
 		Value(&ok)
 	if err := runForm([]huh.Field{f}); err != nil {
-		return false, err
+		return false, "", err
 	}
-	return ok, nil
+	return ok, origin, nil
+}
+
+func nonSecretPromptMap(p *plugin.Plugin, src map[string]string) map[string]string {
+	secrets := map[string]bool{}
+	for _, pr := range p.Manifest.Prompts {
+		if pr.Type == "secret" {
+			secrets[pr.Key] = true
+		}
+	}
+	out := make(map[string]string, len(src))
+	for k, v := range src {
+		if !secrets[k] {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 func renderPromptDefaultsInPlace(p *plugin.Plugin) {
@@ -303,7 +327,8 @@ func renderPromptDefaultsInPlace(p *plugin.Plugin) {
 		if strings.TrimSpace(p.Prompts[pr.Key]) != "" || pr.Default == "" {
 			continue
 		}
-		if rendered, err := blueprint.RenderPromptDefault(p.Manifest.Name, pr.Key, pr.Default, p.Prompts); err == nil {
+		promptData := nonSecretPromptMap(p, p.Prompts)
+		if rendered, err := blueprint.RenderPromptDefault(p.Manifest.Name, pr.Key, pr.Default, promptData); err == nil {
 			p.Prompts[pr.Key] = rendered
 		}
 	}
@@ -361,7 +386,8 @@ func collectPluginPrompts(p *plugin.Plugin, locked map[string]bool, reEditing bo
 			prCopy := pr
 			def := p.Prompts[prCopy.Key]
 			if def == "" && prCopy.Default != "" {
-				rendered, err := blueprint.RenderPromptDefault(p.Manifest.Name, prCopy.Key, prCopy.Default, p.Prompts)
+				promptData := nonSecretPromptMap(p, p.Prompts)
+				rendered, err := blueprint.RenderPromptDefault(p.Manifest.Name, prCopy.Key, prCopy.Default, promptData)
 				if err == nil && !strings.Contains(rendered, "[[") {
 					def = rendered
 				}
@@ -436,7 +462,7 @@ func collectPluginPrompts(p *plugin.Plugin, locked map[string]bool, reEditing bo
 
 func promptDependsOnKeys(pr plugin.Prompt, keys map[string]bool) bool {
 	for k := range keys {
-		if strings.Contains(pr.When, k) || strings.Contains(pr.Default, ".Prompt."+k) {
+		if strings.Contains(pr.When, k) || (strings.Contains(pr.Default, "[[") && strings.Contains(pr.Default, k)) {
 			return true
 		}
 	}

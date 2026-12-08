@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/plat5dev/cli/internal/auth"
+	"github.com/plat5dev/cli/internal/config"
 )
 
 func clearAuthEnv(t *testing.T) {
@@ -91,6 +92,84 @@ func TestConfigClientAuthPrecedenceAndCachedLogin(t *testing.T) {
 	}
 	if c.AdminToken != "gitlab-oidc-jwt" {
 		t.Fatalf("expected gitlab oidc token, got %q", c.AdminToken)
+	}
+}
+
+func TestControlPlaneFlagPrecedenceOverEnv(t *testing.T) {
+	clearAuthEnv(t)
+	t.Chdir(t.TempDir())
+
+	t.Setenv("PLAT5_TOKEN", "env-tok")
+	tokFile := filepath.Join(t.TempDir(), "flag.jwt")
+	if err := os.WriteFile(tokFile, []byte("flag-file-tok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Explicit --token-file MUST win over PLAT5_TOKEN env var.
+	cpFlags := controlPlaneFlags{
+		url:       "https://cp.prod.example.com",
+		tokenFile: tokFile,
+	}
+	c, err := cpFlags.resolveClient(context.Background())
+	if err != nil {
+		t.Fatalf("--token-file with PLAT5_TOKEN set: %v", err)
+	}
+	if c.AdminToken != "flag-file-tok" {
+		t.Fatalf("expected --token-file to beat PLAT5_TOKEN, got %q", c.AdminToken)
+	}
+
+	// Explicit --token-cmd MUST win over PLAT5_TOKEN and PLAT5_TOKEN_FILE env vars.
+	t.Setenv("PLAT5_TOKEN_FILE", tokFile)
+	cpFlags = controlPlaneFlags{
+		url:      "https://cp.prod.example.com",
+		tokenCmd: "printf flag-cmd-tok",
+	}
+	c, err = cpFlags.resolveClient(context.Background())
+	if err != nil {
+		t.Fatalf("--token-cmd with PLAT5_TOKEN/PLAT5_TOKEN_FILE set: %v", err)
+	}
+	if c.AdminToken != "flag-cmd-tok" {
+		t.Fatalf("expected --token-cmd to beat env vars, got %q", c.AdminToken)
+	}
+
+	// Explicit --token MUST win over PLAT5_TOKEN env var.
+	cpFlags = controlPlaneFlags{
+		url:   "https://cp.prod.example.com",
+		token: "flag-direct-tok",
+	}
+	c, err = cpFlags.resolveClient(context.Background())
+	if err != nil {
+		t.Fatalf("--token with PLAT5_TOKEN set: %v", err)
+	}
+	if c.AdminToken != "flag-direct-tok" {
+		t.Fatalf("expected --token to beat PLAT5_TOKEN, got %q", c.AdminToken)
+	}
+
+	// Failing explicit --token-file MUST fail closed instead of falling back to PLAT5_TOKEN.
+	cpFlags = controlPlaneFlags{
+		url:       "https://cp.prod.example.com",
+		tokenFile: filepath.Join(t.TempDir(), "does-not-exist.jwt"),
+	}
+	if _, err := cpFlags.resolveClient(context.Background()); err == nil {
+		t.Fatal("expected missing --token-file to error instead of falling back to PLAT5_TOKEN")
+	}
+
+	// Without explicit CLI flags, env precedence PLAT5_TOKEN > PLAT5_TOKEN_FILE > PLAT5_TOKEN_CMD applies.
+	cpFlags = controlPlaneFlags{url: "https://cp.prod.example.com"}
+	c, err = cpFlags.resolveClient(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.AdminToken != "env-tok" {
+		t.Fatalf("expected PLAT5_TOKEN when no CLI token flags given, got %q", c.AdminToken)
+	}
+	t.Setenv("PLAT5_TOKEN", "")
+	c, err = cpFlags.resolveClient(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.AdminToken != "flag-file-tok" {
+		t.Fatalf("expected PLAT5_TOKEN_FILE when PLAT5_TOKEN unset, got %q", c.AdminToken)
 	}
 }
 
@@ -252,5 +331,82 @@ func TestWhoAmIAndApplyChangeHeaders(t *testing.T) {
 	})
 	if gotReason != "INC-42 rollback" || gotRef != "deadbeef1234" {
 		t.Fatalf("expected headers reason/ref, got %q / %q", gotReason, gotRef)
+	}
+}
+
+func TestDoctorIgnoresRemoteEnvURLAndNotReadyHint(t *testing.T) {
+	clearAuthEnv(t)
+	t.Chdir(t.TempDir())
+	t.Setenv("PLAT5_CONTROL_PLANE_URL", "https://cp.prod.example.com")
+
+	cfg := config.Resolved{
+		ControlPlaneURL: "http://localhost:5402/",
+		AdminToken:      "local-admin-tok",
+	}
+
+	// 1. Not running and no explicit --control-plane-url: do NOT probe remote env URL.
+	cp, probe, err := resolveDoctorControlPlane(context.Background(), cfg, &controlPlaneFlags{}, false)
+	if probe || err != nil || cp != nil {
+		t.Fatalf("expected no probe when not running and no flag, got cp=%+v probe=%v err=%v", cp, probe, err)
+	}
+
+	// 2. Running with no explicit --control-plane-url (or whitespace-only): probe local cfg directly,
+	// ignoring remote PLAT5_CONTROL_PLANE_URL in the shell.
+	cp, probe, err = resolveDoctorControlPlane(context.Background(), cfg, &controlPlaneFlags{url: "   "}, true)
+	if err != nil || !probe || cp == nil {
+		t.Fatalf("expected local probe when running, got cp=%+v probe=%v err=%v", cp, probe, err)
+	}
+	if cp.BaseURL != "http://localhost:5402" || cp.AdminToken != "local-admin-tok" {
+		t.Fatalf("doctor hijacked by remote env URL: base=%q tok=%q", cp.BaseURL, cp.AdminToken)
+	}
+
+	// 3. Explicit --control-plane-url uses resolveClient (fail-closed without remote creds).
+	_, probe, err = resolveDoctorControlPlane(context.Background(), cfg, &controlPlaneFlags{url: "https://cp.prod.example.com"}, false)
+	if !probe || err == nil || !strings.Contains(err.Error(), "no credentials for remote control plane") {
+		t.Fatalf("expected explicit remote --control-plane-url to enforce remote auth, got probe=%v err=%v", probe, err)
+	}
+	cp, probe, err = resolveDoctorControlPlane(context.Background(), cfg, &controlPlaneFlags{
+		url:   "  https://cp.prod.example.com/  ",
+		token: "prod-tok",
+	}, false)
+	if err != nil || !probe || cp == nil || cp.BaseURL != "https://cp.prod.example.com" || cp.AdminToken != "prod-tok" {
+		t.Fatalf("explicit remote doctor client = (%+v, %v, %v)", cp, probe, err)
+	}
+
+	// 4. Not-ready hint includes `plat5 logs control-plane` only for loopback URLs.
+	if err := doctorControlPlaneNotReadyErr("http://localhost:5402"); !strings.Contains(err.Error(), "plat5 logs control-plane") {
+		t.Fatalf("loopback error missing logs hint: %v", err)
+	}
+	if err := doctorControlPlaneNotReadyErr("https://cp.prod.example.com"); strings.Contains(err.Error(), "plat5 logs control-plane") {
+		t.Fatalf("remote error should omit local logs hint: %v", err)
+	}
+}
+
+func TestControlPlaneFlagsTrimURLWhitespace(t *testing.T) {
+	clearAuthEnv(t)
+	t.Chdir(t.TempDir())
+
+	t.Setenv("PLAT5_CONTROL_PLANE_URL", "   ")
+	cpFlags := controlPlaneFlags{}
+	u, err := cpFlags.resolveURL()
+	if err != nil || u != defaultControlPlaneURL {
+		t.Fatalf("whitespace-only env URL should fall back to default, got %q %v", u, err)
+	}
+
+	t.Setenv("PLAT5_CONTROL_PLANE_URL", "  https://cp.trimmed.example.com/  ")
+	u, err = cpFlags.resolveURL()
+	if err != nil || u != "https://cp.trimmed.example.com" {
+		t.Fatalf("expected trimmed env URL, got %q %v", u, err)
+	}
+	cpFlags.token = "tok"
+	c, err := cpFlags.resolveClient(context.Background())
+	if err != nil || c.BaseURL != "https://cp.trimmed.example.com" {
+		t.Fatalf("resolveClient did not trim env URL: %+v %v", c, err)
+	}
+
+	cpFlags.url = "  https://cp.flag.example.com/  "
+	c, err = cpFlags.resolveClient(context.Background())
+	if err != nil || c.BaseURL != "https://cp.flag.example.com" {
+		t.Fatalf("resolveClient did not trim flag URL: %+v %v", c, err)
 	}
 }

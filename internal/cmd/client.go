@@ -47,13 +47,13 @@ func (f *controlPlaneFlags) anySet(cmd *cobra.Command) bool {
 
 func (f *controlPlaneFlags) validateMutualExclusion() error {
 	n := 0
-	if f.token != "" {
+	if strings.TrimSpace(f.token) != "" {
 		n++
 	}
-	if f.tokenFile != "" {
+	if strings.TrimSpace(f.tokenFile) != "" {
 		n++
 	}
-	if f.tokenCmd != "" {
+	if strings.TrimSpace(f.tokenCmd) != "" {
 		n++
 	}
 	if n > 1 {
@@ -63,7 +63,7 @@ func (f *controlPlaneFlags) validateMutualExclusion() error {
 }
 
 func (f *controlPlaneFlags) resolveURL() (string, error) {
-	url := firstNonEmpty(f.url, os.Getenv("PLAT5_CONTROL_PLANE_URL"))
+	url := firstNonEmpty(strings.TrimSpace(f.url), strings.TrimSpace(os.Getenv("PLAT5_CONTROL_PLANE_URL")))
 	if url != "" {
 		return strings.TrimRight(url, "/"), nil
 	}
@@ -79,12 +79,11 @@ func (f *controlPlaneFlags) resolveURL() (string, error) {
 
 // resolveClient builds an authenticated controlplane.Client using strict
 // credential precedence and fail-closed remote authentication (C4-3):
-//  1. --token / PLAT5_TOKEN
-//  2. --token-file / PLAT5_TOKEN_FILE
-//  3. --token-cmd / PLAT5_TOKEN_CMD
-//  4. Cached `plat5 login` OIDC credential for the target URL (flock-locked auto-refresh)
-//  5. Native CI OIDC (GitHub Actions ACTIONS_ID_TOKEN_REQUEST_URL, GitLab PLAT5_OIDC_TOKEN)
-//  6. Loopback URLs only: local plat5.local.yml admin_token, else dev-admin-token
+//  1. Explicit CLI flags (mutually exclusive): --token, --token-file, --token-cmd
+//  2. Environment variables: PLAT5_TOKEN, PLAT5_TOKEN_FILE, PLAT5_TOKEN_CMD
+//  3. Cached `plat5 login` OIDC credential for the target URL (flock-locked auto-refresh)
+//  4. Native CI OIDC (GitHub Actions ACTIONS_ID_TOKEN_REQUEST_URL, GitLab PLAT5_OIDC_TOKEN)
+//  5. Loopback URLs only: local plat5.local.yml admin_token, else dev-admin-token
 //
 // Remote (non-loopback) control planes fail closed if no credential is available
 // or if credentials.json fails to load.
@@ -96,26 +95,44 @@ func (f *controlPlaneFlags) resolveClient(ctx context.Context) (*controlplane.Cl
 		return nil, err
 	}
 
-	url := firstNonEmpty(f.url, os.Getenv("PLAT5_CONTROL_PLANE_URL"))
-	token := firstNonEmpty(f.token, os.Getenv("PLAT5_TOKEN"))
-	tokenFile := firstNonEmpty(f.tokenFile, os.Getenv("PLAT5_TOKEN_FILE"))
-	tokenCmd := firstNonEmpty(f.tokenCmd, os.Getenv("PLAT5_TOKEN_CMD"))
+	url := firstNonEmpty(strings.TrimSpace(f.url), strings.TrimSpace(os.Getenv("PLAT5_CONTROL_PLANE_URL")))
 
-	if token == "" && tokenFile != "" {
-		t, err := auth.ReadTokenFile(tokenFile)
+	var token string
+	switch {
+	case strings.TrimSpace(f.token) != "":
+		token = strings.TrimSpace(f.token)
+	case strings.TrimSpace(f.tokenFile) != "":
+		t, err := auth.ReadTokenFile(strings.TrimSpace(f.tokenFile))
 		if err != nil {
 			return nil, err
 		}
 		token = t
-	}
-	if token == "" && tokenCmd != "" {
+	case strings.TrimSpace(f.tokenCmd) != "":
 		cmdCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		t, err := auth.ExecTokenCmd(cmdCtx, tokenCmd)
+		t, err := auth.ExecTokenCmd(cmdCtx, strings.TrimSpace(f.tokenCmd))
 		cancel()
 		if err != nil {
 			return nil, err
 		}
 		token = t
+	default:
+		if v := strings.TrimSpace(os.Getenv("PLAT5_TOKEN")); v != "" {
+			token = v
+		} else if v := strings.TrimSpace(os.Getenv("PLAT5_TOKEN_FILE")); v != "" {
+			t, err := auth.ReadTokenFile(v)
+			if err != nil {
+				return nil, err
+			}
+			token = t
+		} else if v := strings.TrimSpace(os.Getenv("PLAT5_TOKEN_CMD")); v != "" {
+			cmdCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			t, err := auth.ExecTokenCmd(cmdCtx, v)
+			cancel()
+			if err != nil {
+				return nil, err
+			}
+			token = t
+		}
 	}
 
 	var localCfg *config.Resolved
@@ -167,7 +184,7 @@ func (f *controlPlaneFlags) resolveClient(ctx context.Context) (*controlplane.Cl
 	}
 
 	if token == "" {
-		aud := firstNonEmpty(f.oidcAudience, os.Getenv("PLAT5_OIDC_AUDIENCE"), url)
+		aud := firstNonEmpty(strings.TrimSpace(f.oidcAudience), strings.TrimSpace(os.Getenv("PLAT5_OIDC_AUDIENCE")), url)
 		ghCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		ghTok, err := auth.FetchGitHubOIDC(ghCtx, nil, aud)
 		cancel()

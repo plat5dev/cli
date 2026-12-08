@@ -5,13 +5,17 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 
 	"github.com/plat5dev/cli/internal/blueprint"
+	"github.com/plat5dev/cli/internal/config"
+	"github.com/plat5dev/cli/internal/fsutil"
 	"github.com/plat5dev/cli/internal/plugin"
 	"github.com/plat5dev/cli/internal/prompt"
 	"github.com/plat5dev/cli/internal/registry"
 	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
 )
 
 var validRegistryTypes = []string{
@@ -230,7 +234,8 @@ func newRegistrySearchCmd() *cobra.Command {
 }
 
 func newRegistryValidateCmd() *cobra.Command {
-	return &cobra.Command{
+	var sourcesDir string
+	cmd := &cobra.Command{
 		Use:   "validate [directory]",
 		Short: "Validate registry.yml, inline plat5.plugin.yml manifests, and sample assemblies offline",
 		Args:  cobra.MaximumNArgs(1),
@@ -243,11 +248,20 @@ func newRegistryValidateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			problems, err := registry.ValidateDir(abs)
+			effectiveSources, err := validateSourcesDir(sourcesDir)
 			if err != nil {
 				return err
 			}
-			assembled, assemblyProblems := validateRegistrySampleAssemblies(abs)
+			if effectiveSources == "" {
+				// Opportunistically validate sibling local checkouts (e.g. ../templates)
+				// strictly offline without making any network calls.
+				effectiveSources = filepath.Dir(abs)
+			}
+			problems, err := registry.ValidateDirWithSources(abs, effectiveSources)
+			if err != nil {
+				return err
+			}
+			assembled, assemblyProblems := validateRegistrySampleAssemblies(abs, effectiveSources)
 			problems = append(problems, assemblyProblems...)
 			if len(problems) > 0 {
 				for _, p := range problems {
@@ -260,13 +274,15 @@ func newRegistryValidateCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&sourcesDir, "sources", "", "Resolve first-party repos (e.g. templates) offline from local checkouts in this directory")
+	return cmd
 }
 
-// validateRegistrySampleAssemblies test-assembles every inline plugin in dir
-// against the built-in default plat5.yml through blueprint.Build (running
-// plat5yml schema validation and config.Parse in memory) and validates any
-// inline example directories.
-func validateRegistrySampleAssemblies(dir string) (int, []string) {
+// validateRegistrySampleAssemblies test-assembles every inline plugin (and any
+// locally available sibling source: templates/examples) offline through
+// blueprint.Build — covering default slots, operator-idp / operator-authorizer
+// slots, and Day-2 4-kind switch-back to plat5-rbac.
+func validateRegistrySampleAssemblies(dir, sourcesDir string) (int, []string) {
 	data, err := os.ReadFile(filepath.Join(dir, registry.IndexFileName))
 	if err != nil {
 		return 0, nil
@@ -283,10 +299,13 @@ func validateRegistrySampleAssemblies(dir string) (int, []string) {
 	var problems []string
 	count := 0
 	for _, e := range idx.Entries {
-		if len(e.Versions) == 0 || e.Versions[0].Path == "" {
+		if len(e.Versions) == 0 {
 			continue
 		}
-		target := filepath.Join(dir, filepath.FromSlash(e.Versions[0].Path))
+		target, found := resolveEntryDirOffline(dir, sourcesDir, e.Versions[0])
+		if !found {
+			continue
+		}
 		if e.Type == plugin.TypeExample {
 			if err := blueprint.ValidateExampleDir(target); err != nil {
 				problems = append(problems, fmt.Sprintf("example %s: %v", e.ID, err))
@@ -299,12 +318,224 @@ func validateRegistrySampleAssemblies(dir string) (int, []string) {
 			continue
 		}
 		fillDummyPrompts(p)
-		if _, err := blueprint.Build(spec, []*plugin.Plugin{p}, nil); err != nil {
+		plan, err := blueprint.Build(spec, []*plugin.Plugin{p}, nil)
+		if err != nil {
 			problems = append(problems, fmt.Sprintf("sample assembly %s (%s): %v", e.ID, e.Type, err))
+		} else if markerErr := checkPlanNoUnrenderedMarkers(plan); markerErr != nil {
+			problems = append(problems, fmt.Sprintf("sample assembly %s (%s): %v", e.ID, e.Type, markerErr))
 		}
 		count++
+
+		// Validate operator-plane slots for dual-plane plugin types (idp -> operator-idp,
+		// authorizer -> operator-authorizer).
+		switch e.Type {
+		case plugin.TypeIdP:
+			opP, err := plugin.LoadDir(target)
+			if err == nil {
+				opP.Slot = plugin.SlotOperatorIdP
+				fillDummyPrompts(opP)
+				opPlan, err := blueprint.Build(spec, []*plugin.Plugin{opP}, nil)
+				if err != nil {
+					problems = append(problems, fmt.Sprintf("sample assembly %s (%s): %v", e.ID, plugin.SlotOperatorIdP, err))
+				} else if markerErr := checkPlanNoUnrenderedMarkers(opPlan); markerErr != nil {
+					problems = append(problems, fmt.Sprintf("sample assembly %s (%s): %v", e.ID, plugin.SlotOperatorIdP, markerErr))
+				}
+				count++
+			}
+		case plugin.TypeAuthorizer:
+			opP, err := plugin.LoadDir(target)
+			if err == nil {
+				opP.Slot = plugin.SlotOperatorAuthorizer
+				fillDummyPrompts(opP)
+				opPlan, err := blueprint.Build(spec, []*plugin.Plugin{opP}, nil)
+				if err != nil {
+					problems = append(problems, fmt.Sprintf("sample assembly %s (%s): %v", e.ID, plugin.SlotOperatorAuthorizer, err))
+				} else {
+					if markerErr := checkPlanNoUnrenderedMarkers(opPlan); markerErr != nil {
+						problems = append(problems, fmt.Sprintf("sample assembly %s (%s): %v", e.ID, plugin.SlotOperatorAuthorizer, markerErr))
+					}
+					if opErr := validateAssembledOperatorYML(opPlan, opP); opErr != nil {
+						problems = append(problems, fmt.Sprintf("sample assembly %s (%s): %v", e.ID, plugin.SlotOperatorAuthorizer, opErr))
+					}
+				}
+				count++
+			}
+			// Day-2 4-kind switch-back check for plat5-rbac: switching from an external
+			// authorizer (no roles / creator_role) on a 4-kind hierarchy must restore
+			// valid roles.admin.bindable_at across all 4 kinds and creator_role: admin.
+			if e.ID == "plat5-rbac" {
+				if sbErr := validateFourKindRBACSwitchBack(spec, target); sbErr != nil {
+					problems = append(problems, fmt.Sprintf("day-2 4-kind switch-back %s: %v", e.ID, sbErr))
+				}
+				count++
+			}
+		}
 	}
 	return count, problems
+}
+
+func resolveEntryDirOffline(dir, sourcesDir string, v registry.Version) (string, bool) {
+	if v.Path != "" {
+		p, err := fsutil.EnsureWithin(dir, filepath.FromSlash(v.Path))
+		if err != nil {
+			return "", false
+		}
+		return p, true
+	}
+	if v.Source != "" {
+		p, found, err := registry.ResolveLocalSourceDir(sourcesDir, v.Source)
+		if !found || err != nil {
+			return "", false
+		}
+		return p, true
+	}
+	return "", false
+}
+
+func validateFourKindRBACSwitchBack(spec blueprint.Spec, target string) error {
+	p, err := plugin.LoadDir(target)
+	if err != nil {
+		return err
+	}
+	p.Slot = plugin.SlotAuthorizer
+	fillDummyPrompts(p)
+
+	existing := &blueprint.ExistingProject{
+		Plat5YML: []byte(`deletion_grace: 30d
+permission_separator: "_"
+kinds:
+  organization:
+    path: /orgs/{organization}
+    list_permission: organization_read
+  division:
+    parent: organization
+    path: /divisions/{division}
+    list_permission: division_read
+  project:
+    parent: division
+    path: /projects/{project}
+    list_permission: project_read
+  environment:
+    parent: project
+    path: /envs/{environment}
+    list_permission: environment_read
+authorizer:
+  mode: authzen
+identity: true
+audit: true
+`),
+		LocalYML:    []byte("project_id: validate-check\ncli: \">=" + config.SchemaVersion + "\"\nversions: {plat5: v0.23.0, auth: v0.7.0, operator: v0.13.0}\nmodules: {auth: true, operator: true}\nobservability: {mode: local}\n"),
+		HasOperator: true,
+	}
+	plan, err := blueprint.Build(spec, []*plugin.Plugin{p}, existing)
+	if err != nil {
+		return err
+	}
+	if err := checkPlanNoUnrenderedMarkers(plan); err != nil {
+		return err
+	}
+	var plat5Data []byte
+	for _, op := range plan.Ops {
+		if op.Path == config.ConfigFileName {
+			plat5Data = op.Data
+			break
+		}
+	}
+	if len(plat5Data) == 0 {
+		return fmt.Errorf("plan did not emit %s", config.ConfigFileName)
+	}
+	var doc struct {
+		Authorizer          map[string]any `yaml:"authorizer"`
+		PermissionSeparator string         `yaml:"permission_separator"`
+		CreatorRole         string         `yaml:"creator_role"`
+		Roles               map[string]struct {
+			Permissions []string `yaml:"permissions"`
+			BindableAt  []string `yaml:"bindable_at"`
+		} `yaml:"roles"`
+	}
+	if err := yaml.Unmarshal(plat5Data, &doc); err != nil {
+		return fmt.Errorf("parse assembled plat5.yml: %w", err)
+	}
+	if len(doc.Authorizer) > 0 {
+		return fmt.Errorf("external authorizer block was not removed")
+	}
+	if doc.PermissionSeparator != "" {
+		return fmt.Errorf("permission_separator was not cleared (got %q)", doc.PermissionSeparator)
+	}
+	if doc.CreatorRole != "admin" {
+		return fmt.Errorf("creator_role = %q, want \"admin\"", doc.CreatorRole)
+	}
+	admin, ok := doc.Roles["admin"]
+	if !ok {
+		return fmt.Errorf("roles.admin missing after switch-back")
+	}
+	wantKinds := []string{"organization", "division", "project", "environment"}
+	if !reflect.DeepEqual(admin.BindableAt, wantKinds) {
+		return fmt.Errorf("roles.admin.bindable_at = %v, want %v", admin.BindableAt, wantKinds)
+	}
+	if !reflect.DeepEqual(admin.Permissions, []string{"*"}) {
+		return fmt.Errorf("roles.admin.permissions = %v, want [*]", admin.Permissions)
+	}
+	return nil
+}
+
+func validateAssembledOperatorYML(plan *blueprint.Plan, opP *plugin.Plugin) error {
+	var data []byte
+	for _, op := range plan.Ops {
+		if op.Path == "operator.yml" {
+			data = op.Data
+			break
+		}
+	}
+	if len(data) == 0 {
+		return fmt.Errorf("plan did not emit operator.yml")
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return fmt.Errorf("parse operator.yml: %w", err)
+	}
+	if _, hasCP := doc["control_plane"]; hasCP {
+		return fmt.Errorf("operator.yml must not set legacy control_plane key")
+	}
+	authz, ok := doc["authorizer"].(map[string]any)
+	if !ok {
+		return fmt.Errorf("operator.yml missing authorizer mapping")
+	}
+	for _, forbidden := range []string{"url", "timeout", "token_env"} {
+		if _, has := authz[forbidden]; has {
+			return fmt.Errorf("operator.yml must not set legacy authorizer.%s", forbidden)
+		}
+	}
+	mode, _ := authz["mode"].(string)
+	wantMode := "authzen"
+	if opP != nil && opP.Manifest.Capabilities.AuthorizerStyle == "rbac" {
+		wantMode = "disabled"
+	}
+	if mode != wantMode {
+		return fmt.Errorf("operator.yml authorizer.mode = %q, want %q", mode, wantMode)
+	}
+	return nil
+}
+
+func checkPlanNoUnrenderedMarkers(plan *blueprint.Plan) error {
+	checkPaths := map[string]bool{
+		config.ConfigFileName:      true,
+		config.FileName:            true,
+		"operator.yml":             true,
+		"docker-compose.yml":       true,
+		"docker-compose.infra.yml": true,
+		".env.example":             true,
+		config.DefaultEnvFile:      true,
+	}
+	for _, op := range plan.Ops {
+		if !checkPaths[op.Path] {
+			continue
+		}
+		if strings.Contains(string(op.Data), "[[") {
+			return fmt.Errorf("unrendered template marker in %s", op.Path)
+		}
+	}
+	return nil
 }
 
 func fillDummyPrompts(p *plugin.Plugin) {
@@ -317,10 +548,16 @@ func fillDummyPrompts(p *plugin.Plugin) {
 			if rendered, err := blueprint.RenderPromptDefault(p.Manifest.Name, pr.Key, pr.Default, p.Prompts); err == nil && !strings.Contains(rendered, "[[") {
 				p.Prompts[pr.Key] = rendered
 			}
+		case pr.Type == "select" && len(pr.Options) > 0:
+			p.Prompts[pr.Key] = pr.Options[0].Value
+		case pr.Type == "confirm":
+			p.Prompts[pr.Key] = "true"
 		case pr.Type == "secret":
 			p.Prompts[pr.Key] = "dummy_secret_value"
 		case pr.Validate == "http_url" || pr.Validate == "url":
 			p.Prompts[pr.Key] = "https://example.com/endpoint"
+		case pr.Validate == "origin":
+			p.Prompts[pr.Key] = "https://example.com"
 		case pr.Validate == "hostname":
 			p.Prompts[pr.Key] = "example.com"
 		case pr.Validate == "email":

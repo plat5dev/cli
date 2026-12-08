@@ -347,3 +347,50 @@ func TestArchiveTarballCacheReuseETagAndClearOnUpdate(t *testing.T) {
 		t.Fatalf("expected fresh download after Update, got archiveHits = %d", archiveHits)
 	}
 }
+
+func TestExtractTarGzRejectsGitAndNonCanonicalGitHubVariants(t *testing.T) {
+	forbidden := []string{
+		".git/config",
+		".GIT/hooks/pre-commit",
+		".Git/config",
+		".git./hooks/x",
+		".git /hooks/x",
+		".git::$INDEX_ALLOCATION/hooks/pre-commit",
+		"sub/.GIT/hooks/post-checkout",
+		"git~1/config",
+		"GIT~1/hooks/pre-commit",
+		".git~1/config",
+		"gi7d4f~1/hooks/pre-commit",
+		"GI0A1B~2/config",
+		"github~1/workflows/pwn.yml",
+		"GITHUB~1/workflows/pwn.yml",
+		".GitHub/workflows/pwn.yml",
+		".github./workflows/pwn.yml",
+		".github::$INDEX_ALLOCATION/workflows/x.yml",
+		"notes/file:stream.txt",
+	}
+	for _, entry := range forbidden {
+		t.Run(entry, func(t *testing.T) {
+			tarBytes, _ := makeTarGz(t, map[string]string{
+				"repo-v1/" + entry: "pwned",
+			})
+			dest := t.TempDir()
+			if err := extractTarGz(bytes.NewReader(tarBytes), dest); err == nil {
+				t.Fatalf("expected extractTarGz to reject %q, but it succeeded", entry)
+			}
+		})
+	}
+
+	// Legitimate canonical .github workflow and .gitignore in a CI plugin archive succeed.
+	okTar, _ := makeTarGz(t, map[string]string{
+		"repo-v1/ci/github-actions/.github/workflows/plat5-config.yml": "name: plat5\n",
+		"repo-v1/.gitignore": ".env.local\n",
+	})
+	dest := t.TempDir()
+	if err := extractTarGz(bytes.NewReader(okTar), dest); err != nil {
+		t.Fatalf("expected legitimate archive to extract cleanly, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "repo-v1", "ci", "github-actions", ".github", "workflows", "plat5-config.yml")); err != nil {
+		t.Fatalf("expected extracted workflow file: %v", err)
+	}
+}

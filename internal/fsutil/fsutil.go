@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -95,26 +96,85 @@ func EnsureWithin(baseDir, candidate string) (string, error) {
 	return realCand, nil
 }
 
-// CheckNoSymlinkTarget fails if path itself exists as a symlink or any existing
-// ancestor under baseDir is a symlink escaping baseDir.
-func CheckNoSymlinkTarget(baseDir, target string) error {
-	if _, err := EnsureWithin(baseDir, target); err != nil {
-		return err
+// ResolveNoSymlinkTarget verifies target resolves inside baseDir without
+// escaping via symlinks and that target itself is not a symlink. It returns
+// the symlink-resolved target path and its slash-separated path relative to
+// the symlink-resolved baseDir so callers can re-validate canonical targets
+// (e.g., preventing an in-tree symlink `sub -> .git` from writing into `.git/`).
+func ResolveNoSymlinkTarget(baseDir, target string) (string, string, error) {
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return "", "", fmt.Errorf("resolve base %q: %w", baseDir, err)
+	}
+	realBase, err := evalExistingPath(absBase)
+	if err != nil {
+		return "", "", fmt.Errorf("resolve base symlinks %q: %w", baseDir, err)
+	}
+	realCand, err := EnsureWithin(baseDir, target)
+	if err != nil {
+		return "", "", err
 	}
 	if fi, err := os.Lstat(target); err == nil {
 		if fi.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refusing to write through symlink %q", target)
+			return "", "", fmt.Errorf("refusing to write through symlink %q", target)
 		}
 	} else if !os.IsNotExist(err) {
-		return err
+		return "", "", err
 	}
-	return nil
+	rel, err := filepath.Rel(realBase, realCand)
+	if err != nil {
+		return "", "", fmt.Errorf("relative resolved path for %q: %w", target, err)
+	}
+	return realCand, filepath.ToSlash(rel), nil
+}
+
+// CheckNoSymlinkTarget fails if path itself exists as a symlink or any existing
+// ancestor under baseDir is a symlink escaping baseDir.
+func CheckNoSymlinkTarget(baseDir, target string) error {
+	_, _, err := ResolveNoSymlinkTarget(baseDir, target)
+	return err
 }
 
 // SafeFilePerm masks archive/source file permissions to safe owner-writable
 // modes: strips setuid/setgid/sticky and world/group write bits, ensuring 0600+.
 func SafeFilePerm(mode os.FileMode) os.FileMode {
 	return (mode.Perm() & 0o755) | 0o600
+}
+
+var ntfsGitHashRE = regexp.MustCompile(`^gi[0-9a-f]{4}~[0-9]$`)
+
+// NormalizePathSegment strips any NTFS Alternate Data Stream suffix (`:...`),
+// trims trailing dots and spaces, and lowercases seg, matching Windows and
+// case-insensitive filesystem canonicalization.
+func NormalizePathSegment(seg string) string {
+	if i := strings.IndexByte(seg, ':'); i >= 0 {
+		seg = seg[:i]
+	}
+	return strings.ToLower(strings.TrimRight(seg, ". "))
+}
+
+// IsGitSegment reports whether a path segment names .git or a case, trailing
+// dot/space, NTFS ADS, or Windows 8.3 short-name / collision-hash alias
+// (e.g. .GIT, .git., .git::$INDEX_ALLOCATION, git~1, .git~1, github~1,
+// gi7d4f~1).
+func IsGitSegment(seg string) bool {
+	clean := NormalizePathSegment(seg)
+	if clean == ".git" {
+		return true
+	}
+	if strings.Contains(clean, "~") && (strings.HasPrefix(clean, "git") || strings.HasPrefix(clean, ".git")) {
+		return true
+	}
+	if ntfsGitHashRE.MatchString(clean) {
+		return true
+	}
+	return false
+}
+
+// IsDotGitHubSegment reports whether a path segment names .github
+// (case-insensitively and ignoring trailing dots/spaces).
+func IsDotGitHubSegment(seg string) bool {
+	return NormalizePathSegment(seg) == ".github"
 }
 
 func evalExistingPath(p string) (string, error) {
@@ -130,6 +190,9 @@ func evalExistingPath(p string) (string, error) {
 		}
 		if !os.IsNotExist(err) {
 			return "", err
+		}
+		if fi, lerr := os.Lstat(cur); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("dangling symlink %q", cur)
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {

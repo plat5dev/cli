@@ -218,12 +218,15 @@ func resolveAppAndPorts(r *Resolved, f *File, dir string, o Overrides) error {
 		}
 		r.AdminToken = strings.TrimSpace(tok)
 	}
+	// Local stack resolution never inherits remote PLAT5_CONTROL_PLANE_URL or
+	// PLAT5_TOKEN from the shell environment; remote control-plane commands
+	// resolve those separately in internal/cmd/client.go.
 	r.ControlPlaneURL = r.URL(ports.ControlPlane)
-	if v := firstNonEmpty(o.ControlPlaneURL, os.Getenv("PLAT5_CONTROL_PLANE_URL")); v != "" {
+	if v := strings.TrimSpace(o.ControlPlaneURL); v != "" {
 		r.ControlPlaneURL = strings.TrimRight(v, "/")
 		r.ControlPlaneExplicit = true
 	}
-	if v := firstNonEmpty(o.Token, os.Getenv("PLAT5_TOKEN")); v != "" {
+	if v := strings.TrimSpace(o.Token); v != "" {
 		r.AdminToken = v
 		r.AdminTokenFromFlag = true
 	}

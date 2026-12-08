@@ -169,9 +169,10 @@ type OtelBlock struct {
 	Headers  map[string]string `yaml:"headers"`
 }
 
-// Overrides are CLI flags for commands that may talk to a control plane that is
-// not the local one. PLAT5_CONTROL_PLANE_URL and PLAT5_TOKEN
-// do the same from the environment.
+// Overrides are explicit programmatic overrides for ControlPlaneURL and Token.
+// Local stack resolution (plat5 start/stop/status/reset/logs) never inherits
+// remote PLAT5_CONTROL_PLANE_URL or PLAT5_TOKEN from the environment; remote
+// control-plane commands resolve those separately in internal/cmd/client.go.
 type Overrides struct {
 	ControlPlaneURL string
 	Token           string

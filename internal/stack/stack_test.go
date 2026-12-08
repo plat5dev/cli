@@ -268,7 +268,9 @@ func TestSecretsStayOutOfOverrideAndAppEnv(t *testing.T) {
 		}
 	}
 
-	// Stack Env carries per-plane keys and percent-encoded OTLP headers for compose interpolation.
+	// Stack Env carries per-plane keys, derived public verification keys (for
+	// identity, audit, operator-audit), and percent-encoded OTLP headers for
+	// compose interpolation.
 	e := envMap(s.Env())
 	if e["UPSTREAM_SIGNING_KEY"] != custB64 || e["UPSTREAM_SIGNING_KEY_ID"] != "cust-k1" {
 		t.Errorf("customer signing env wrong: %q %q", e["UPSTREAM_SIGNING_KEY"], e["UPSTREAM_SIGNING_KEY_ID"])
@@ -276,9 +278,23 @@ func TestSecretsStayOutOfOverrideAndAppEnv(t *testing.T) {
 	if e["OPERATOR_UPSTREAM_SIGNING_KEY"] != opB64 || e["OPERATOR_UPSTREAM_SIGNING_KEY_ID"] != "op-k1" {
 		t.Errorf("operator signing env wrong: %q %q", e["OPERATOR_UPSTREAM_SIGNING_KEY"], e["OPERATOR_UPSTREAM_SIGNING_KEY_ID"])
 	}
+	if !strings.HasPrefix(e["UPSTREAM_SIGNING_PUBLIC_KEYS"], "cust-k1=") || !strings.HasPrefix(e["OPERATOR_SIGNING_PUBLIC_KEYS"], "op-k1=") {
+		t.Errorf("stack Env missing derived kid-prefixed public keys: cust=%q op=%q", e["UPSTREAM_SIGNING_PUBLIC_KEYS"], e["OPERATOR_SIGNING_PUBLIC_KEYS"])
+	}
 	if e["OTEL_EXPORTER_OTLP_HEADERS"] != "Authorization=Bearer%20tok$1$2" {
 		t.Errorf("OTEL_EXPORTER_OTLP_HEADERS = %q", e["OTEL_EXPORTER_OTLP_HEADERS"])
 	}
+
+	// Explicit rotation overrides for *_SIGNING_PUBLIC_KEYS in process env must not be clobbered.
+	t.Setenv("UPSTREAM_SIGNING_PUBLIC_KEYS", "old=AAA,cust-k1=BBB")
+	t.Setenv("OPERATOR_SIGNING_PUBLIC_KEYS", "op-old=CCC,op-k1=DDD")
+	eRot := envMap(s.Env())
+	if eRot["UPSTREAM_SIGNING_PUBLIC_KEYS"] != "old=AAA,cust-k1=BBB" || eRot["OPERATOR_SIGNING_PUBLIC_KEYS"] != "op-old=CCC,op-k1=DDD" {
+		t.Errorf("stack Env clobbered explicit public key rotation overrides: cust=%q op=%q", eRot["UPSTREAM_SIGNING_PUBLIC_KEYS"], eRot["OPERATOR_SIGNING_PUBLIC_KEYS"])
+	}
+	// Reset rotation overrides before checking AppEnv/InfraEnv default derivation below.
+	t.Setenv("UPSTREAM_SIGNING_PUBLIC_KEYS", "")
+	t.Setenv("OPERATOR_SIGNING_PUBLIC_KEYS", "")
 
 	// AppEnv and InfraEnv strip private signing keys and ADMIN_TOKEN, exposing only public keys.
 	for name, m := range map[string]map[string]string{
@@ -392,6 +408,16 @@ func TestOperatorOffAndNoBuildPolicy(t *testing.T) {
 
 func TestComposeConfigValidation(t *testing.T) {
 	needCompose(t)
+	custSeed := make([]byte, ed25519.SeedSize)
+	opSeed := make([]byte, ed25519.SeedSize)
+	for i := range custSeed {
+		custSeed[i] = byte(i + 11)
+		opSeed[i] = byte(i + 71)
+	}
+	t.Setenv("UPSTREAM_SIGNING_KEY", base64.RawURLEncoding.EncodeToString(custSeed))
+	t.Setenv("UPSTREAM_SIGNING_KEY_ID", "cust-k2")
+	t.Setenv("OPERATOR_UPSTREAM_SIGNING_KEY", base64.RawURLEncoding.EncodeToString(opSeed))
+	t.Setenv("OPERATOR_UPSTREAM_SIGNING_KEY_ID", "op-k2")
 	s := withConsole(t, "")
 	if err := s.Prepare(); err != nil {
 		t.Fatal(err)
@@ -427,6 +453,18 @@ func TestComposeConfigValidation(t *testing.T) {
 	if ports := cfg.Services["gateway"].Ports; len(ports) != 1 || ports[0].HostIP != "127.0.0.1" {
 		t.Fatalf("gateway must bind 127.0.0.1 by default: %+v", ports)
 	}
+	for _, svc := range []string{"identity", "audit"} {
+		env := cfg.Services[svc].Environment
+		if !strings.HasPrefix(env["UPSTREAM_SIGNING_PUBLIC_KEYS"], "cust-k2=") {
+			t.Fatalf("%s missing UPSTREAM_SIGNING_PUBLIC_KEYS: %q", svc, env["UPSTREAM_SIGNING_PUBLIC_KEYS"])
+		}
+		if !strings.HasPrefix(env["OPERATOR_SIGNING_PUBLIC_KEYS"], "op-k2=") {
+			t.Fatalf("%s missing OPERATOR_SIGNING_PUBLIC_KEYS: %q", svc, env["OPERATOR_SIGNING_PUBLIC_KEYS"])
+		}
+	}
+	if got := cfg.Services["operator-audit"].Environment["OPERATOR_SIGNING_PUBLIC_KEYS"]; !strings.HasPrefix(got, "op-k2=") {
+		t.Fatalf("operator-audit missing OPERATOR_SIGNING_PUBLIC_KEYS: %q", got)
+	}
 	// Multi-client compose config also validates cleanly!
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "operator.yml"), "services: {}\n")
@@ -457,4 +495,73 @@ func TestAppProjectName(t *testing.T) {
 		t.Fatalf("project name = %q", r.ProjectName)
 	}
 	_ = compose.Runner(r)
+}
+
+func TestAppAndInfraRunnerStripProcessEnvSecrets(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "operator.yml"), "services: {}\n")
+	writeFile(t, filepath.Join(dir, "docker-compose.yml"), "services:\n  api:\n    image: busybox\n")
+	writeFile(t, filepath.Join(dir, "docker-compose.infra.yml"), "services:\n  pdp:\n    image: busybox\n")
+
+	custSeed := make([]byte, ed25519.SeedSize)
+	for i := range custSeed {
+		custSeed[i] = byte(i + 7)
+	}
+	custB64 := base64.RawURLEncoding.EncodeToString(custSeed)
+
+	// Export every platform secret in the caller's process environment (os.Environ()).
+	t.Setenv("UPSTREAM_SIGNING_KEY", custB64)
+	t.Setenv("OPERATOR_UPSTREAM_SIGNING_KEY", custB64)
+	t.Setenv("ADMIN_TOKEN", "proc-admin-secret")
+	t.Setenv("PLAT5_TOKEN", "proc-plat5-token")
+	t.Setenv("AUTH_KEY_ENCRYPTION_KEY", "proc-auth-enc-key")
+	t.Setenv("GRAFANA_CLOUD_OTLP_AUTH", "proc-grafana-basic")
+	t.Setenv("AUTHORIZER_TOKEN", "proc-authz-tok")
+	t.Setenv("OPERATOR_AUTHORIZER_TOKEN", "proc-op-authz-tok")
+	t.Setenv("APP_CUSTOM_VAR", "safe-value")
+
+	yml := strings.Replace(allOn, `app: {web: "http://localhost:3001"}`, "app:\n  compose: ./docker-compose.yml\n  web: http://localhost:3001", 1) + "infra:\n  compose: ./docker-compose.infra.yml\n"
+	s := buildStack(t, dir, yml)
+
+	// AppRunner must strip ALL 8 platform secrets from os.Environ() before invoking docker compose.
+	appEff := envMap(s.AppRunner().EffectiveEnv())
+	for _, secret := range []string{
+		"UPSTREAM_SIGNING_KEY",
+		"OPERATOR_UPSTREAM_SIGNING_KEY",
+		"ADMIN_TOKEN",
+		"PLAT5_TOKEN",
+		"AUTH_KEY_ENCRYPTION_KEY",
+		"GRAFANA_CLOUD_OTLP_AUTH",
+		"AUTHORIZER_TOKEN",
+		"OPERATOR_AUTHORIZER_TOKEN",
+	} {
+		if v, leaked := appEff[secret]; leaked {
+			t.Errorf("AppRunner EffectiveEnv leaked %s=%q from os.Environ()", secret, v)
+		}
+	}
+	if appEff["APP_CUSTOM_VAR"] != "safe-value" {
+		t.Errorf("AppRunner EffectiveEnv dropped non-secret APP_CUSTOM_VAR: %q", appEff["APP_CUSTOM_VAR"])
+	}
+	if appEff["PLAT5_UPSTREAM_SIGNING_PUBLIC_KEY"] == "" {
+		t.Errorf("AppRunner EffectiveEnv missing derived public signing key")
+	}
+
+	// InfraRunner strips core platform secrets (signing keys, admin/CLI tokens, OTLP auth),
+	// while keeping AUTHORIZER_TOKEN / OPERATOR_AUTHORIZER_TOKEN available for local infra PDPs.
+	infraEff := envMap(s.InfraRunner().EffectiveEnv())
+	for _, secret := range []string{
+		"UPSTREAM_SIGNING_KEY",
+		"OPERATOR_UPSTREAM_SIGNING_KEY",
+		"ADMIN_TOKEN",
+		"PLAT5_TOKEN",
+		"AUTH_KEY_ENCRYPTION_KEY",
+		"GRAFANA_CLOUD_OTLP_AUTH",
+	} {
+		if v, leaked := infraEff[secret]; leaked {
+			t.Errorf("InfraRunner EffectiveEnv leaked %s=%q from os.Environ()", secret, v)
+		}
+	}
+	if infraEff["AUTHORIZER_TOKEN"] != "proc-authz-tok" || infraEff["OPERATOR_AUTHORIZER_TOKEN"] != "proc-op-authz-tok" {
+		t.Errorf("InfraRunner should retain authorizer tokens for infra PDPs: authz=%q op=%q", infraEff["AUTHORIZER_TOKEN"], infraEff["OPERATOR_AUTHORIZER_TOKEN"])
+	}
 }

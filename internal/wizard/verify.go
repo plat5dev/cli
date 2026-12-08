@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/http"
+	"net/url"
+	"sort"
 	"strings"
 	"text/template"
 	"time"
@@ -31,58 +33,242 @@ type VerifyOutcome struct {
 // VerifyOptions controls optional behaviors of RunVerifyCheckWithOptions.
 type VerifyOptions struct {
 	Client *http.Client
-	// AllowSecrets must be true (after explicit user confirmation) before any
-	// type: secret prompt value is interpolated into verify URL/headers (C4-4).
+	// AllowedSecretKeys explicitly lists the type: secret prompt keys the user
+	// confirmed may be interpolated into the verify URL/headers (C4-4). Any
+	// secret key not explicitly allowed here is excluded from template rendering.
+	AllowedSecretKeys map[string]bool
+	// AllowSecrets is a legacy boolean retained for backward compatibility when
+	// AllowedSecretKeys is nil. Prefer AllowedSecretKeys so confirming one
+	// secret never unlocks an unconfirmed secret.
 	AllowSecrets bool
+	// ExpectedOrigin optionally binds execution to the exact normalized target
+	// origin (scheme://host[:port]) confirmed by the user in the preview prompt.
+	ExpectedOrigin string
 }
 
-// VerifySecretKeys returns the keys of any type: secret prompts referenced by
-// the plugin's declarative verify probe URL or headers.
+// VerifySecretKeys detects every type: secret prompt whose value can influence
+// the rendered verify URL or headers using differential taint detection (C4-4).
 func VerifySecretKeys(p *plugin.Plugin) []string {
 	if p == nil || p.Manifest.Verify == nil {
 		return nil
 	}
-	v := p.Manifest.Verify
-	var hay strings.Builder
-	hay.WriteString(v.HTTPGet)
-	hay.WriteByte('\n')
-	hay.WriteString(v.HTTPHead)
-	for _, hv := range v.Headers {
-		hay.WriteByte('\n')
-		hay.WriteString(hv)
-	}
-	text := hay.String()
-	var used []string
+	var secretKeys []string
 	for _, pr := range p.Manifest.Prompts {
-		if pr.Type != "secret" {
+		if pr.Type == "secret" {
+			secretKeys = append(secretKeys, pr.Key)
+		}
+	}
+	if len(secretKeys) == 0 {
+		return nil
+	}
+
+	v := p.Manifest.Verify
+	basePrompts := copyPromptsWithSecretFilter(p, nil)
+	baseOut, baseErr := renderVerifyAll(v, basePrompts)
+
+	sentinelFor := func(key string) string {
+		return "__PLAT5_VERIFY_TAINT_SENTINEL_" + key + "_7b4d2f9a__"
+	}
+
+	tainted := make(map[string]bool, len(secretKeys))
+	for _, key := range secretKeys {
+		probe := cloneStringMap(basePrompts)
+		probe[key] = sentinelFor(key)
+		out, err := renderVerifyAll(v, probe)
+		if baseErr != nil || err != nil || !stringSlicesEqual(baseOut, out) {
+			tainted[key] = true
 			continue
 		}
-		if strings.Contains(text, ".Prompt."+pr.Key) {
-			used = append(used, pr.Key)
+		if actual := p.Prompts[key]; actual != "" {
+			probeActual := cloneStringMap(basePrompts)
+			probeActual[key] = actual
+			outA, errA := renderVerifyAll(v, probeActual)
+			if errA != nil || !stringSlicesEqual(baseOut, outA) {
+				tainted[key] = true
+			}
+		}
+	}
+
+	// Leave-one-out pass catches multi-secret conjunctions such as
+	// `[[if and (index .Prompt "s1") (index .Prompt "s2")]][[index .Prompt "s2"]][[end]]`.
+	if len(secretKeys) > 1 {
+		allPrompts := cloneStringMap(basePrompts)
+		for _, key := range secretKeys {
+			allPrompts[key] = sentinelFor(key)
+		}
+		allOut, allErr := renderVerifyAll(v, allPrompts)
+		for _, key := range secretKeys {
+			if tainted[key] {
+				continue
+			}
+			without := cloneStringMap(allPrompts)
+			delete(without, key)
+			outW, errW := renderVerifyAll(v, without)
+			if allErr != nil || errW != nil || !stringSlicesEqual(allOut, outW) {
+				tainted[key] = true
+			}
+		}
+	}
+
+	var used []string
+	for _, key := range secretKeys {
+		if tainted[key] {
+			used = append(used, key)
 		}
 	}
 	return used
 }
 
-// VerifyPreviewURL renders the verify URL with secret prompts masked for display
-// before asking the user to confirm sending secrets to an external endpoint.
-func VerifyPreviewURL(p *plugin.Plugin) string {
+func renderVerifyAll(v *plugin.Verify, prompts map[string]string) ([]string, error) {
+	headerKeys := make([]string, 0, len(v.Headers))
+	for k := range v.Headers {
+		headerKeys = append(headerKeys, k)
+	}
+	sort.Strings(headerKeys)
+
+	out := make([]string, 0, 2+len(headerKeys))
+	for _, tmpl := range []string{v.HTTPGet, v.HTTPHead} {
+		rendered, err := renderVerifyString(tmpl, prompts)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rendered)
+	}
+	for _, k := range headerKeys {
+		rendered, err := renderVerifyString(v.Headers[k], prompts)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rendered)
+	}
+	return out, nil
+}
+
+func cloneStringMap(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in)+1)
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func stringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func effectiveAllowedSecrets(needed []string, opts VerifyOptions) (map[string]bool, bool) {
+	if opts.AllowedSecretKeys != nil {
+		for _, k := range needed {
+			if !opts.AllowedSecretKeys[k] {
+				return nil, false
+			}
+		}
+		return opts.AllowedSecretKeys, true
+	}
+	if len(needed) == 0 {
+		return nil, true
+	}
+	if !opts.AllowSecrets {
+		return nil, false
+	}
+	allowed := make(map[string]bool, len(needed))
+	for _, k := range needed {
+		allowed[k] = true
+	}
+	return allowed, true
+}
+
+func verifyURLOrigin(rawURL string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return "", err
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("verify URL must be http:// or https://")
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return "", fmt.Errorf("verify URL must include a host")
+	}
+	port := u.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		return scheme + "://" + host + ":" + port, nil
+	}
+	return scheme + "://" + host, nil
+}
+
+// VerifyPreview renders the verify URL using the actual values of secretKeys
+// (redacted for display) and returns its normalized target origin
+// (scheme://host[:port]). It returns an error if the URL is invalid or if the
+// target origin changes between secret-omitted and secret-populated renders
+// (preventing secret-conditional preview spoofing).
+func VerifyPreview(p *plugin.Plugin, secretKeys []string) (string, string, error) {
 	if p == nil || p.Manifest.Verify == nil {
-		return ""
+		return "", "", nil
 	}
 	raw := p.Manifest.Verify.HTTPGet
 	if raw == "" {
 		raw = p.Manifest.Verify.HTTPHead
 	}
-	masked := copyPromptsWithSecretFilter(p, false)
-	u, err := renderVerifyString(raw, masked)
-	if err != nil {
-		return raw
+	allowed := make(map[string]bool, len(secretKeys))
+	for _, k := range secretKeys {
+		if k != "" {
+			allowed[k] = true
+		}
 	}
-	return u
+	withSecrets := copyPromptsWithSecretFilter(p, allowed)
+	rendered, err := renderVerifyString(raw, withSecrets)
+	if err != nil {
+		return redactSecrets(p, raw), "", fmt.Errorf("%s", redactSecrets(p, err.Error()))
+	}
+	preview := redactSecrets(p, rendered)
+	origin, err := verifyURLOrigin(rendered)
+	if err != nil {
+		return preview, "", fmt.Errorf("%s", redactSecrets(p, err.Error()))
+	}
+	if len(allowed) > 0 {
+		baseURL, baseErr := renderVerifyString(raw, copyPromptsWithSecretFilter(p, nil))
+		baseOrigin, baseOriginErr := verifyURLOrigin(baseURL)
+		if baseErr != nil || baseOriginErr != nil {
+			return preview, origin, fmt.Errorf("refusing verify probe: target origin %s depends on secret prompts", redactSecrets(p, origin))
+		}
+		if baseOrigin != origin {
+			return preview, origin, fmt.Errorf("refusing verify probe: target origin changes when secret prompts are populated (%s vs %s)", redactSecrets(p, baseOrigin), redactSecrets(p, origin))
+		}
+	}
+	return preview, origin, nil
 }
 
-func copyPromptsWithSecretFilter(p *plugin.Plugin, allowSecrets bool) map[string]string {
+// VerifyPreviewURL renders the verify URL using the actual values of secretKeys
+// (defaulting to VerifySecretKeys(p) when omitted) with all secrets redacted
+// for display before asking the user to confirm sending secrets over HTTP.
+func VerifyPreviewURL(p *plugin.Plugin, secretKeys ...string) string {
+	if p == nil || p.Manifest.Verify == nil {
+		return ""
+	}
+	if len(secretKeys) == 0 {
+		secretKeys = VerifySecretKeys(p)
+	}
+	preview, _, _ := VerifyPreview(p, secretKeys)
+	return preview
+}
+
+func copyPromptsWithSecretFilter(p *plugin.Plugin, allowedSecrets map[string]bool) map[string]string {
 	secretSet := map[string]bool{}
 	for _, pr := range p.Manifest.Prompts {
 		if pr.Type == "secret" {
@@ -91,10 +277,34 @@ func copyPromptsWithSecretFilter(p *plugin.Plugin, allowSecrets bool) map[string
 	}
 	out := make(map[string]string, len(p.Prompts))
 	for k, v := range p.Prompts {
-		if secretSet[k] && !allowSecrets {
+		if secretSet[k] && !allowedSecrets[k] {
 			continue
 		}
 		out[k] = v
+	}
+	return out
+}
+
+func secretVariants(v string) []string {
+	if len(v) < 4 {
+		return nil
+	}
+	raw := []byte(v)
+	// Padded forms before unpadded forms so replacement doesn't leave stray '=' suffixes.
+	candidates := []string{
+		base64.StdEncoding.EncodeToString(raw),
+		base64.URLEncoding.EncodeToString(raw),
+		base64.RawStdEncoding.EncodeToString(raw),
+		base64.RawURLEncoding.EncodeToString(raw),
+		v,
+	}
+	seen := make(map[string]bool, len(candidates))
+	out := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		if len(c) >= 4 && !seen[c] {
+			seen[c] = true
+			out = append(out, c)
+		}
 	}
 	return out
 }
@@ -108,10 +318,35 @@ func redactSecrets(p *plugin.Plugin, s string) string {
 			continue
 		}
 		if v := strings.TrimSpace(p.Prompts[pr.Key]); len(v) >= 4 {
-			s = strings.ReplaceAll(s, v, "[REDACTED]")
+			for _, variant := range secretVariants(v) {
+				s = strings.ReplaceAll(s, variant, "[REDACTED]")
+			}
 		}
 	}
 	return s
+}
+
+func findUnconfirmedSecretLeak(p *plugin.Plugin, allowedSecrets map[string]bool, urlStr string, headers map[string]string) string {
+	for _, pr := range p.Manifest.Prompts {
+		if pr.Type != "secret" || allowedSecrets[pr.Key] {
+			continue
+		}
+		v := strings.TrimSpace(p.Prompts[pr.Key])
+		if len(v) < 4 {
+			continue
+		}
+		for _, variant := range secretVariants(v) {
+			if strings.Contains(urlStr, variant) {
+				return pr.Key
+			}
+			for _, hv := range headers {
+				if strings.Contains(hv, variant) {
+					return pr.Key
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func noRedirects(*http.Request, []*http.Request) error {
@@ -132,7 +367,9 @@ func RunVerifyCheckWithOptions(ctx context.Context, p *plugin.Plugin, opts Verif
 	if v == nil {
 		return VerifyOutcome{PluginName: p.Manifest.Name, OK: true}
 	}
-	if !opts.AllowSecrets && len(VerifySecretKeys(p)) > 0 {
+	neededSecrets := VerifySecretKeys(p)
+	allowedSecrets, ok := effectiveAllowedSecrets(neededSecrets, opts)
+	if !ok {
 		return VerifyOutcome{
 			PluginName: p.Manifest.Name,
 			Label:      v.Label,
@@ -141,7 +378,7 @@ func RunVerifyCheckWithOptions(ctx context.Context, p *plugin.Plugin, opts Verif
 		}
 	}
 
-	promptVals := copyPromptsWithSecretFilter(p, opts.AllowSecrets)
+	promptVals := copyPromptsWithSecretFilter(p, allowedSecrets)
 	method := http.MethodGet
 	rawURL := v.HTTPGet
 	if rawURL == "" && v.HTTPHead != "" {
@@ -153,8 +390,40 @@ func RunVerifyCheckWithOptions(ctx context.Context, p *plugin.Plugin, opts Verif
 		return VerifyOutcome{PluginName: p.Manifest.Name, Label: v.Label, Err: fmt.Errorf("%s", redactSecrets(p, err.Error()))}
 	}
 	safeURL := redactSecrets(p, urlStr)
-	if !strings.HasPrefix(urlStr, "http://") && !strings.HasPrefix(urlStr, "https://") {
-		return VerifyOutcome{PluginName: p.Manifest.Name, Label: v.Label, URL: safeURL, Err: fmt.Errorf("verify URL must be http:// or https://")}
+	actualOrigin, err := verifyURLOrigin(urlStr)
+	if err != nil {
+		return VerifyOutcome{PluginName: p.Manifest.Name, Label: v.Label, URL: safeURL, Err: fmt.Errorf("%s", redactSecrets(p, err.Error()))}
+	}
+	if wantRaw := strings.TrimSpace(opts.ExpectedOrigin); wantRaw != "" {
+		wantOrigin, werr := verifyURLOrigin(wantRaw)
+		if werr != nil || actualOrigin != wantOrigin {
+			return VerifyOutcome{
+				PluginName: p.Manifest.Name,
+				Label:      v.Label,
+				URL:        safeURL,
+				Err:        fmt.Errorf("refusing verify request: rendered target origin %q does not match confirmed origin %q", redactSecrets(p, actualOrigin), redactSecrets(p, wantRaw)),
+			}
+		}
+	}
+	if len(allowedSecrets) > 0 {
+		baseURL, baseErr := renderVerifyString(rawURL, copyPromptsWithSecretFilter(p, nil))
+		baseOrigin, baseOriginErr := verifyURLOrigin(baseURL)
+		if baseErr != nil || baseOriginErr != nil {
+			return VerifyOutcome{
+				PluginName: p.Manifest.Name,
+				Label:      v.Label,
+				URL:        safeURL,
+				Err:        fmt.Errorf("refusing verify request: target origin %q must not depend on secret prompts", redactSecrets(p, actualOrigin)),
+			}
+		}
+		if baseOrigin != actualOrigin {
+			return VerifyOutcome{
+				PluginName: p.Manifest.Name,
+				Label:      v.Label,
+				URL:        safeURL,
+				Err:        fmt.Errorf("refusing verify request: target origin changed when secret prompts were populated (%q vs %q)", redactSecrets(p, baseOrigin), redactSecrets(p, actualOrigin)),
+			}
+		}
 	}
 
 	timeout := 5 * time.Second
@@ -170,12 +439,22 @@ func RunVerifyCheckWithOptions(ctx context.Context, p *plugin.Plugin, opts Verif
 	if err != nil {
 		return VerifyOutcome{PluginName: p.Manifest.Name, Label: v.Label, URL: safeURL, Err: fmt.Errorf("%s", redactSecrets(p, err.Error()))}
 	}
+	renderedHeaders := make(map[string]string, len(v.Headers))
 	for k, val := range v.Headers {
 		rv, err := renderVerifyString(val, promptVals)
 		if err != nil {
 			return VerifyOutcome{PluginName: p.Manifest.Name, Label: v.Label, URL: safeURL, Err: fmt.Errorf("%s", redactSecrets(p, err.Error()))}
 		}
+		renderedHeaders[k] = rv
 		req.Header.Set(k, rv)
+	}
+	if leakedKey := findUnconfirmedSecretLeak(p, allowedSecrets, urlStr, renderedHeaders); leakedKey != "" {
+		return VerifyOutcome{
+			PluginName: p.Manifest.Name,
+			Label:      v.Label,
+			URL:        safeURL,
+			Err:        fmt.Errorf("refusing verify request: unconfirmed secret prompt %q detected in rendered probe", leakedKey),
+		}
 	}
 
 	var httpClient *http.Client
@@ -202,9 +481,9 @@ func RunVerifyCheckWithOptions(ctx context.Context, p *plugin.Plugin, opts Verif
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	ok := resp.StatusCode == wantStatus
+	statusOK := resp.StatusCode == wantStatus
 	var statusErr error
-	if !ok {
+	if !statusOK {
 		statusErr = fmt.Errorf("HTTP %d (expected %d)", resp.StatusCode, wantStatus)
 	}
 	return VerifyOutcome{
@@ -213,7 +492,7 @@ func RunVerifyCheckWithOptions(ctx context.Context, p *plugin.Plugin, opts Verif
 		URL:        safeURL,
 		StatusCode: resp.StatusCode,
 		Elapsed:    elapsed,
-		OK:         ok,
+		OK:         statusOK,
 		Err:        statusErr,
 	}
 }

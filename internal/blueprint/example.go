@@ -10,6 +10,7 @@ import (
 
 	"github.com/plat5dev/cli/internal/config"
 	"github.com/plat5dev/cli/internal/fsutil"
+	"github.com/plat5dev/cli/internal/plugin"
 	plat5auth "github.com/plat5dev/plat5/pkg/config/auth"
 	plat5proj "github.com/plat5dev/plat5/pkg/config/project"
 	"gopkg.in/yaml.v3"
@@ -268,6 +269,9 @@ func BuildExample(spec Spec, exampleDir, exampleRef string) (*Plan, error) {
 		if d.IsDir() || !d.Type().IsRegular() {
 			return nil
 		}
+		if err := plugin.ValidateSafeRelPath("example file", slashRel, false, false); err != nil {
+			return fmt.Errorf("example %s: %w", exampleRef, err)
+		}
 		data, err := os.ReadFile(src)
 		if err != nil {
 			return err
@@ -482,10 +486,15 @@ func validateLocalIDPFiles(f *config.File, files map[string]FileOp) error {
 
 func shouldSkipExampleEntry(slashRel string, isDir bool) bool {
 	parts := strings.Split(slashRel, "/")
+	for _, seg := range parts {
+		if fsutil.IsGitSegment(seg) || fsutil.IsDotGitHubSegment(seg) {
+			return true
+		}
+	}
 	base := parts[len(parts)-1]
 	if isDir {
-		switch base {
-		case ".git", "node_modules", "dist", ".astro", ".vite":
+		switch strings.ToLower(base) {
+		case "node_modules", "dist", ".astro", ".vite":
 			return true
 		}
 		return false

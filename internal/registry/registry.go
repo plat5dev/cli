@@ -25,10 +25,11 @@ const (
 	DefaultRegistrySource = "plat5dev/registry"
 	DefaultRef            = "master"
 
-	maxIndexBytes     = 10 << 20  // 10 MiB
-	maxArchiveBytes   = 100 << 20 // 100 MiB
-	maxExtractedBytes = 250 << 20 // 250 MiB
-	maxArchiveEntries = 10000
+	maxIndexBytes        = 10 << 20  // 10 MiB
+	maxArchiveBytes      = 100 << 20 // 100 MiB
+	maxExtractedBytes    = 250 << 20 // 250 MiB
+	maxArchiveEntries    = 10000
+	maxDecompressedBytes = maxExtractedBytes + int64(maxArchiveEntries)*4096
 )
 
 // Index is a registry's registry.yml.
@@ -94,7 +95,20 @@ func (e *Example) Close() {
 	}
 }
 
-var sha256HexRE = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+var (
+	sha256HexRE     = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+	localRepoNameRE = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+)
+
+func isSafeLocalRepoName(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	if strings.ContainsAny(name, `/\`) {
+		return false
+	}
+	return localRepoNameRE.MatchString(name)
+}
 
 // ParseIndex strictly decodes and validates registry.yml.
 func ParseIndex(data []byte) (Index, error) {
@@ -255,8 +269,56 @@ func matchesQuery(e Entry, q string) bool {
 	return false
 }
 
+// ResolveLocalSourceDir resolves an external registry version's source:
+// (e.g. "plat5dev/templates//services/go-fiber-service@v0.1.4") against a local
+// checkout directory under sourcesDir without making any network calls.
+// Returns ("", false, nil) when no matching local checkout exists.
+func ResolveLocalSourceDir(sourcesDir, src string) (string, bool, error) {
+	if strings.TrimSpace(sourcesDir) == "" {
+		return "", false, nil
+	}
+	trimmed := strings.TrimSpace(src)
+	if trimmed == "" || IsGitSource(trimmed) || strings.HasPrefix(trimmed, "https://") || strings.HasPrefix(trimmed, "http://") {
+		return "", false, nil
+	}
+	repo, subdir, _ := splitRepoSubdirRef(trimmed)
+	rest, ok := strings.CutPrefix(repo, "plat5dev/")
+	if !ok {
+		return "", false, nil
+	}
+	if !isSafeLocalRepoName(rest) {
+		return "", true, fmt.Errorf("invalid local source repository %q", rest)
+	}
+	localRepo, err := fsutil.EnsureWithin(sourcesDir, rest)
+	if err != nil {
+		return "", true, err
+	}
+	fi, err := os.Stat(localRepo)
+	if err != nil || !fi.IsDir() {
+		return "", false, nil
+	}
+	if subdir == "" {
+		return localRepo, true, nil
+	}
+	if err := plugin.ValidateSafeRelPath("subdir", subdir, false, false); err != nil {
+		return "", true, err
+	}
+	dir, err := fsutil.EnsureWithin(localRepo, filepath.FromSlash(subdir))
+	if err != nil {
+		return "", true, err
+	}
+	return dir, true, nil
+}
+
 // ValidateDir checks a registry directory's registry.yml and every inline plugin manifest.
 func ValidateDir(dir string) ([]string, error) {
+	return ValidateDirWithSources(dir, "")
+}
+
+// ValidateDirWithSources checks a registry directory's registry.yml, every inline
+// plugin manifest, and (offline, without network calls) any external source: entries
+// whose local checkout exists under sourcesDir.
+func ValidateDirWithSources(dir, sourcesDir string) ([]string, error) {
 	data, err := os.ReadFile(filepath.Join(dir, IndexFileName))
 	if err != nil {
 		return nil, err
@@ -268,23 +330,38 @@ func ValidateDir(dir string) ([]string, error) {
 	var problems []string
 	for _, e := range idx.Entries {
 		for _, v := range e.Versions {
-			if v.Path == "" {
-				continue
-			}
-			pDir, err := fsutil.EnsureWithin(dir, filepath.FromSlash(v.Path))
-			if err != nil {
-				problems = append(problems, fmt.Sprintf("%s@%s (%s): %v", e.ID, v.Version, v.Path, err))
+			var pDir, refLabel string
+			switch {
+			case v.Path != "":
+				refLabel = v.Path
+				pDir, err = fsutil.EnsureWithin(dir, filepath.FromSlash(v.Path))
+				if err != nil {
+					problems = append(problems, fmt.Sprintf("%s@%s (%s): %v", e.ID, v.Version, refLabel, err))
+					continue
+				}
+			case v.Source != "":
+				refLabel = v.Source
+				var found bool
+				pDir, found, err = ResolveLocalSourceDir(sourcesDir, v.Source)
+				if !found {
+					continue
+				}
+				if err != nil {
+					problems = append(problems, fmt.Sprintf("%s@%s (%s): %v", e.ID, v.Version, refLabel, err))
+					continue
+				}
+			default:
 				continue
 			}
 			if e.Type == plugin.TypeExample {
 				if _, err := os.Stat(filepath.Join(pDir, config.ConfigFileName)); err != nil {
-					problems = append(problems, fmt.Sprintf("%s@%s (%s): missing %s", e.ID, v.Version, v.Path, config.ConfigFileName))
+					problems = append(problems, fmt.Sprintf("%s@%s (%s): missing %s", e.ID, v.Version, refLabel, config.ConfigFileName))
 				}
 				continue
 			}
 			p, err := plugin.LoadDir(pDir)
 			if err != nil {
-				problems = append(problems, fmt.Sprintf("%s@%s (%s): %v", e.ID, v.Version, v.Path, err))
+				problems = append(problems, fmt.Sprintf("%s@%s (%s): %v", e.ID, v.Version, refLabel, err))
 				continue
 			}
 			if p.Manifest.Type != e.Type {

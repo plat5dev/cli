@@ -12,6 +12,7 @@ import (
 
 	"github.com/plat5dev/cli/internal/compose"
 	"github.com/plat5dev/cli/internal/config"
+	"github.com/plat5dev/cli/internal/controlplane"
 	"github.com/plat5dev/cli/internal/ports"
 	"github.com/plat5dev/cli/internal/stack"
 	plat5proj "github.com/plat5dev/plat5/pkg/config/project"
@@ -48,10 +49,7 @@ func runDoctor(ctx context.Context, cpFlags *controlPlaneFlags) error {
 
 	check("docker", compose.DockerAvailable())
 
-	cfg, err := loadConfigWithOverrides(config.Overrides{
-		ControlPlaneURL: cpFlags.url,
-		Token:           cpFlags.token,
-	})
+	cfg, err := loadConfig()
 	if err != nil {
 		check(config.FileName, err)
 		return doctorExit(failed)
@@ -125,19 +123,39 @@ func runDoctor(ctx context.Context, cpFlags *controlPlaneFlags) error {
 		}
 	}
 
-	if running || cpFlags.url != "" {
-		cp, err := cpFlags.resolveClient(ctx)
-		if err != nil {
-			check("control plane auth", err)
-		} else if cp.ReadyContext(ctx) {
-			check("control plane "+cp.BaseURL, nil)
-		} else {
-			check("control plane "+cp.BaseURL, errors.New("not ready (plat5 logs control-plane)"))
-		}
-	} else {
+	cp, probe, cpErr := resolveDoctorControlPlane(ctx, cfg, cpFlags, running)
+	if !probe {
 		fmt.Println("· not running (plat5 start)")
+	} else if cpErr != nil {
+		check("control plane auth", cpErr)
+	} else if cp.ReadyContext(ctx) {
+		check("control plane "+cp.BaseURL, nil)
+	} else {
+		check("control plane "+cp.BaseURL, doctorControlPlaneNotReadyErr(cp.BaseURL))
 	}
 	return doctorExit(failed)
+}
+
+// resolveDoctorControlPlane selects the control plane client for `plat5 doctor`.
+// When --control-plane-url is not explicitly passed, doctor probes the local
+// project's control plane directly from plat5.local.yml (when running) instead
+// of inheriting a remote PLAT5_CONTROL_PLANE_URL from the shell.
+func resolveDoctorControlPlane(ctx context.Context, cfg config.Resolved, cpFlags *controlPlaneFlags, running bool) (*controlplane.Client, bool, error) {
+	if cpFlags != nil && strings.TrimSpace(cpFlags.url) != "" {
+		cp, err := cpFlags.resolveClient(ctx)
+		return cp, true, err
+	}
+	if !running {
+		return nil, false, nil
+	}
+	return controlplane.New(strings.TrimRight(cfg.ControlPlaneURL, "/"), cfg.AdminToken), true, nil
+}
+
+func doctorControlPlaneNotReadyErr(baseURL string) error {
+	if config.IsLoopbackURL(baseURL) {
+		return errors.New("not ready (plat5 logs control-plane)")
+	}
+	return errors.New("not ready")
 }
 
 func doctorExit(failed bool) error {

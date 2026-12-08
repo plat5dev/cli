@@ -103,11 +103,12 @@ otel:
 - When `operator.auth: false` and `operator_idp_config:` is unset, `OPERATOR_AUTH_ISSUER` and `OPERATOR_AUTH_AUDIENCES` (no `*` wildcard) must be set in `.env.local`.
 
 #### Standard runtime variables in `.env.local`
-- **Customer authorizer:** `AUTHORIZER_URL`, `AUTHORIZER_TOKEN`, `AUTHORIZER_TIMEOUT`, `AUTHORIZER_CACHE_TTL`, `AUTHORIZER_NEGATIVE_CACHE_TTL`.
-- **Operator authorizer:** `OPERATOR_AUTHORIZER_URL`, `OPERATOR_AUTHORIZER_TOKEN`, `OPERATOR_AUTHORIZER_TIMEOUT`.
+- **Customer authorizer:** `AUTHORIZER_URL`, `AUTHORIZER_TOKEN`, `AUTHORIZER_AUTH_SCHEME`, `AUTHORIZER_TIMEOUT`, `AUTHORIZER_CACHE_TTL`, `AUTHORIZER_NEGATIVE_CACHE_TTL`.
+- **Operator authorizer:** `OPERATOR_AUTHORIZER_URL`, `OPERATOR_AUTHORIZER_TOKEN`, `OPERATOR_AUTHORIZER_AUTH_SCHEME`, `OPERATOR_AUTHORIZER_TIMEOUT`.
 - **Per-plane upstream request signing (`X-Plat5-Signature` v2):**
-  - Customer gateway (`plane=customer`): `UPSTREAM_SIGNING_KEY` and optional `UPSTREAM_SIGNING_KEY_ID`. Automatically derives `PLAT5_UPSTREAM_SIGNING_PUBLIC_KEY` and `UPSTREAM_SIGNING_PUBLIC_KEYS` for app/infra containers.
-  - Operator gateway (`plane=operator`): `OPERATOR_UPSTREAM_SIGNING_KEY` and optional `OPERATOR_UPSTREAM_SIGNING_KEY_ID` (keep strictly distinct from `UPSTREAM_SIGNING_KEY`). Automatically derives `PLAT5_OPERATOR_SIGNING_PUBLIC_KEY` and `OPERATOR_SIGNING_PUBLIC_KEYS` for app/infra containers.
+  - Customer gateway (`plane=customer`): `UPSTREAM_SIGNING_KEY` and optional `UPSTREAM_SIGNING_KEY_ID`. Automatically derives `UPSTREAM_SIGNING_PUBLIC_KEYS` for core services (`identity`, `audit`) as well as `PLAT5_UPSTREAM_SIGNING_PUBLIC_KEY` and `UPSTREAM_SIGNING_PUBLIC_KEYS` for app/infra containers.
+  - Operator gateway (`plane=operator`): `OPERATOR_UPSTREAM_SIGNING_KEY` and optional `OPERATOR_UPSTREAM_SIGNING_KEY_ID` (keep strictly distinct from `UPSTREAM_SIGNING_KEY`). Automatically derives `OPERATOR_SIGNING_PUBLIC_KEYS` for core services (`identity`, `audit`, `operator-audit`) as well as `PLAT5_OPERATOR_SIGNING_PUBLIC_KEY` and `OPERATOR_SIGNING_PUBLIC_KEYS` for app/infra containers.
+  - Optional verification overrides: `UPSTREAM_SIGNING_PUBLIC_KEYS` / `OPERATOR_SIGNING_PUBLIC_KEYS` (multi-key rotation), `UPSTREAM_SIGNING_AUTHORITIES`, `REQUIRE_UPSTREAM_SIGNATURE`. Note that `REQUIRE_UPSTREAM_SIGNATURE=true` in `.env.local` applies to both planes (`identity`, `audit`, and `operator-audit`), so when `modules.operator: true` you must also set `OPERATOR_UPSTREAM_SIGNING_KEY` and include `operator-audit:5005` in `UPSTREAM_SIGNING_AUTHORITIES` (if overridden).
 - **Gateway & identity:** `SECRET_BRAND` (default `plat5`), `AUDIT_MODE` (`sync` | `async` | `off`), `OPERATOR_AUDIT_MODE` (`sync` | `off`), `RATE_LIMIT_ENABLED`, `CORS_ALLOWED_ORIGINS`, `CORS_ALLOWED_HEADERS`, `LOG_LEVEL`.
 - **Console OAuth client IDs:** `PLAT5_AUTH_CLIENT_ID`, `PLAT5_OPERATOR_CLIENT_ID`.
 
@@ -117,7 +118,7 @@ otel:
 
 ## App and infra environment variables
 
-`plat5 start` injects the following variables into `app.compose` (`AppEnv`) and `infra.compose` (`InfraEnv`), while **stripping** private platform secrets (`UPSTREAM_SIGNING_KEY`, `OPERATOR_UPSTREAM_SIGNING_KEY`, `ADMIN_TOKEN`, `PLAT5_TOKEN`, `AUTH_KEY_ENCRYPTION_KEY`) so application and infra containers receive only public verification material:
+`plat5 start` injects the following variables into `app.compose` (`AppEnv`) and `infra.compose` (`InfraEnv`), while **stripping** private platform secrets (`UPSTREAM_SIGNING_KEY`, `OPERATOR_UPSTREAM_SIGNING_KEY`, `ADMIN_TOKEN`, `PLAT5_TOKEN`, `AUTH_KEY_ENCRYPTION_KEY`, `GRAFANA_CLOUD_OTLP_AUTH`) from both environments and additionally stripping `AUTHORIZER_TOKEN` and `OPERATOR_AUTHORIZER_TOKEN` from `app.compose` (`AppEnv`, while leaving them available to `infra.compose` PDPs) so application containers receive only public verification material:
 
 | Env | Value |
 |-----|-------|

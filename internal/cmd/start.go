@@ -87,6 +87,9 @@ func runStart(ctx context.Context, opts *startOptions) error {
 	if err != nil {
 		return err
 	}
+	if !config.IsLoopbackURL(cfg.ControlPlaneURL) {
+		return fmt.Errorf("plat5 start only manages a local loopback control plane (got %q; use plat5 apply for remote deployments)", cfg.ControlPlaneURL)
+	}
 	prev, err := loadOwned(cfg)
 	if err != nil {
 		return err
@@ -245,6 +248,9 @@ func runStart(ctx context.Context, opts *startOptions) error {
 		_ = state.Save(st)
 	}
 
+	if !config.IsLoopbackURL(cfg.ControlPlaneURL) {
+		return fmt.Errorf("plat5 start refuses to apply to non-loopback control plane %q (use plat5 apply for remote deployments)", cfg.ControlPlaneURL)
+	}
 	cp := controlplane.New(cfg.ControlPlaneURL, cfg.AdminToken)
 	if err := cp.WaitReadyContext(ctx, time.Minute); err != nil {
 		return err
