@@ -1,6 +1,6 @@
 # Project composition
 
-This doc defines the rules for `plat5 init`, `plat5 add`, plugins, and registries. Reference shapes live in [`../reference/plugin.md`](../reference/plugin.md) and [`../reference/registry.md`](../reference/registry.md).
+Rules for `plat5 init`, `plat5 add`, plugins, and registries. Reference shapes live in [`../reference/plugin.md`](../reference/plugin.md) and [`../reference/registry.md`](../reference/registry.md).
 
 ## Terminology
 
@@ -10,9 +10,9 @@ This doc defines the rules for `plat5 init`, `plat5 add`, plugins, and registrie
 
 ## Principles
 
-1. **First-party uses the community system.** Official integrations and templates (`go-fiber-service`, `auth0`, `cerbos`, `grafana-cloud`, `github-actions`, …) are authored in the exact same `plat5.plugin.yml` format and distributed through the exact same `registry.yml` mechanism as third-party plugins. The only special thing about the official registry (`plat5dev/registry`) is that it is preconfigured as the default.
+1. **First-party uses the community system.** Official integrations and templates (`go-fiber-service`, `auth0`, `cerbos`, `grafana-cloud`, `github-actions`, …) use the same `plat5.plugin.yml` format and `registry.yml` distribution as third-party plugins. The official registry (`plat5dev/registry`) is only preconfigured as the default.
 2. **Protocols are the boundaries, not source-code branches.** Layers compose at open standards—RFC 9068 JWT/JWKS for authentication, OpenID AuthZEN 1.0 for authorization, OTLP for telemetry, and Docker Compose `include:` for local runtime—not by templating `if auth0 && cerbos` conditionals across service source files.
-3. **Multi-service by default (plug-and-play DDD slices).** Plat5's gateway routes to any number of independent services (`services/*.yml`). `type: service` templates are `0..N`: a project can start bare or add polyglot domain slices anytime (`plat5 add go-fiber-service --as orders`, `plat5 add bun-effect-service --as billing`). Every slice shares the project's tenancy tree, authn, authz, audit log, rate limits, and OTEL tracing.
+3. **Multi-service by default (plug-and-play DDD slices).** Plat5's gateway routes to any number of independent services (`services/*.yml`). `type: service` templates are `0..N`: a project can start bare or add polyglot domain slices anytime (`plat5 add go-fiber-service --as orders`, `plat5 add bun-effect-service --as billing`). Every slice shares the project's resource tree, authn, authz, audit log, rate limits, and OTEL tracing.
 4. **Declarative and safe.** Running `plat5 init` or `plat5 add` executes no untrusted plugin scripts. Plugins declare manifests, static files, `[[ ]]` templates, prompts, optional read-only HTTP verification probes, and structured YAML merge-patches.
 5. **Projects own what init/add writes.** Generated services, policies, Compose files, and CI workflows belong to the project, not to a runtime dependency.
 6. **Valid before touching disk.** Every assembled `plat5.yml` and its `services/*.yml`—including cross-service route collision checks—are validated in memory against Plat5's embedded JSON Schemas before a single file is written.
@@ -20,13 +20,13 @@ This doc defines the rules for `plat5 init`, `plat5 add`, plugins, and registrie
 
 ## Managed core vs. project-owned components
 
-To avoid growing hardcoded modules in the CLI for every third-party tool, local runtime ownership splits cleanly in two:
+Local runtime ownership splits across three layers so the CLI never hardcodes third-party tools:
 
 | Owned by | What lives there | How `plat5 start` runs it |
 |----------|------------------|---------------------------|
 | **CLI (`bundle/stack/`)** | Plat5 core (`gateway`, `control-plane`, `identity`, `audit`, `postgres`, `valkey`) and optional first-party sidecars (`plat5-auth`, `operator`, `lgtm`, `alloy`) | Embedded Compose files in the `plat5-<project_id>` compose project |
-| **Project infra (`docker-compose.infra.yml`)** | Project-owned infrastructure: external AuthZEN PDPs (`cerbos`, `topaz`, `openfga`), local IdPs (`keycloak`, `dex`), dev mail (`mailpit`) | `include:`d in `docker-compose.infra.yml` (`infra.compose`), auto-joined to the `plat5` network; **stays running** with `plat5 start -x app` |
-| **Project apps (`docker-compose.yml`)** | Application services & DDD slices (`api/`, `billing/`, `orders/`), customer & operator consoles | `include:`d in `docker-compose.yml` (`app.compose`), auto-joined to the `plat5` network; skipped by `plat5 start -x app` so you can run apps on your host |
+| **Project infra (`docker-compose.infra.yml`)** | Project-owned infrastructure: external AuthZEN PDPs (`cerbos`, `topaz`, `openfga`), local IdPs (`keycloak`, `dex`), dev mail (`mailpit`) | Included via `docker-compose.infra.yml` (`infra.compose`), auto-joined to the `plat5` network; **stays running** with `plat5 start -x app` |
+| **Project apps (`docker-compose.yml`)** | Application services & DDD slices (`api/`, `billing/`, `orders/`), customer & operator consoles | Included via `docker-compose.yml` (`app.compose`), auto-joined to the `plat5` network; skipped by `plat5 start -x app` so you can run apps on your host |
 
 `plat5 start` discovers which project services must join the `plat5` network by reading hostnames referenced in:
 
@@ -54,7 +54,7 @@ A project `Spec` attaches plugins to orthogonal slots:
 | `ci` | `ci` | 0..N | Additive CI workflows (GitHub Actions, GitLab CI, Docker build/push) |
 | `deploy` | `deploy` | 0..N | Additive deployment assets (environment overlays, Helm, Kustomize, ArgoCD) |
 
-Every `plat5 init` starts from one built-in canonical `plat5.yml` (`organization → project`, `admin`/`member`/`developer`/`viewer`, flat `standard` rate limit) and (when operator is enabled) a portable `operator.yml` (`services: {}` with no hardcoded deployment URLs or secrets — core service URLs come from env vars and app services come from `CONTROL_PLANE_URL`). Standalone complete apps (`type: example` in `registry.yml`, such as `tasks-saas`, `topaz-documents`, `enterprise-sso`) are plain runnable directories copied via `plat5 init <dir> --example <id>`.
+Every `plat5 init` starts from one canonical `plat5.yml` (`organization → project`, `admin`/`member`/`developer`/`viewer`, flat `standard` rate limit). When the operator module is enabled, it also writes a portable `operator.yml` (`services: {}` with no hardcoded deployment URLs or secrets—core service URLs come from env vars and app services come from `CONTROL_PLANE_URL`). Standalone runnable apps (`type: example` in `registry.yml`, such as `tasks-saas`, `topaz-documents`, `enterprise-sso`) are plain project directories copied via `plat5 init <dir> --example <id>`.
 
 Single-select slots (`0..1`) implicitly replace/conflict with another plugin in the same slot. Multi-select slots (`0..N`) compose additively; two plugins writing the same output path, registering the same service name, or declaring overlapping HTTP routes fail during planning/validation before touching disk.
 
@@ -89,7 +89,7 @@ Both `plat5 init` and `plat5 add` execute the same six stages. Stages 1–5 perf
 
 ### Declarative built-in routes (`identity: true` & `audit: true`) and offline `plat5 routes`
 
-Built-in `identity` and `audit` routes are declared directly in `plat5.yml` (`identity: true`, `audit: true`) and expanded natively by `control-plane` (and validated/inspected offline by `plat5 validate` and `plat5 routes list` via `plat5/pkg/config`, with `plat5 routes list --live` available to verify against a running control plane). There are no generated `services/identity.yml` or `services/audit.yml` files to maintain:
+Built-in `identity` and `audit` routes are declared directly in `plat5.yml` (`identity: true`, `audit: true`) and expanded natively by `control-plane`. `plat5 validate` and `plat5 routes list` validate and inspect them offline via `plat5/pkg/config`, and `plat5 routes list --live` checks a running control plane. There are no generated `services/identity.yml` or `services/audit.yml` files to maintain:
 
 - **Permission separator adaptation:** Top-level `permission_separator` in `plat5.yml` (e.g. `"_"` for Topaz) governs built-in `identity`/`audit` route permissions alongside rendered `services/*.yml`.
 - **Automatic wrap precedence:** If a user service file declares a route on the same method + path as a built-in `identity` or `audit` route (e.g. wrapping `POST /orgs`), the user service automatically takes precedence without manual excludes or regeneration.
@@ -104,7 +104,7 @@ Plugins may prompt for credentials (Stripe API keys, Grafana Cloud tokens, OTLP 
 
 ## Day-2 additions and switch-backs (`plat5 add`)
 
-Because `blueprint.Build` emits an explicit `Plan` (`CreateFile`, `MergeYAML`, `AppendLines`, `AddComposeInclude`), `plat5 add <ref>` reuses the same pipeline against an existing project directory — including `:alias` / `--as` parity for service templates and clean Day-2 switch-backs to built-in defaults:
+`plat5 add <ref>` reuses `blueprint.Build` and its explicit `Plan` (`CreateFile`, `MergeYAML`, `AppendLines`, `AddComposeInclude`) against an existing project directory, supporting `:alias` / `--as` for service templates and clean Day-2 switch-backs to built-in defaults:
 
 ```bash
 plat5 add stripe-billing                  # type: service inferred from manifest → billing/ + services/billing.yml
@@ -129,7 +129,7 @@ plat5 add local-lgtm                      # clears otel: block and restores obse
 
 ## Package boundaries in `cli/`
 
-To keep composition fast to test and shared by both `init` and `add`, the implementation separates into four packages:
+The implementation splits into four packages so composition stays fast to test and shared between `init` and `add`:
 
 | Package | Responsibility | Side effects |
 |---------|---------------|--------------|

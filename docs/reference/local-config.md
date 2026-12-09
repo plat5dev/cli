@@ -2,7 +2,7 @@
 
 Canonical reference for `plat5.local.yml` and `.env.local` in `plat5 start` and `plat5 doctor`.
 
-`plat5.local.yml` is strictly **laptop orchestration** (project ID, `cli:` floor, ports, modules, versions/source checkouts, local compose files, and trust file paths). A deployment never reads it; found by walking up from the working directory (`plat5.yml` sits beside it; relative paths resolve against its directory; unknown keys are errors). Portable deployment config lives in `plat5.yml` and `operator.yml`; runtime service settings and secrets use standard container environment variables in `.env.local`, and external OIDC/JWT issuers use portable `IDP_CONFIG_FILE` YAML files (`idp.yml`).
+`plat5.local.yml` handles **laptop orchestration only**—project ID, `cli:` floor, ports, modules, versions or source checkouts, local compose files, and trust file paths. Deployments never read it. The CLI finds it by walking up from the working directory (`plat5.yml` sits beside it, relative paths resolve against its directory, and unknown keys fail). Portable deployment config lives in `plat5.yml` and `operator.yml`; runtime service settings and secrets live in `.env.local`; external OIDC/JWT issuers use portable `IDP_CONFIG_FILE` YAML files (`idp.yml`).
 
 The minimum CLI schema version (`cli: ">=0.21.0"`) is tracked in [`internal/config/cliversion.go`](../../internal/config/cliversion.go). Every command checks `cli:` first so an older CLI reports an upgrade hint instead of failing on an unknown key; dev builds (no release version) pass every valid floor with a one-line notice.
 
@@ -108,7 +108,7 @@ otel:
 - **Per-plane upstream request signing (`X-Plat5-Signature` v2):**
   - Customer gateway (`plane=customer`): `UPSTREAM_SIGNING_KEY` and optional `UPSTREAM_SIGNING_KEY_ID`. Automatically derives `UPSTREAM_SIGNING_PUBLIC_KEYS` for core services (`identity`, `audit`) as well as `PLAT5_UPSTREAM_SIGNING_PUBLIC_KEY` and `UPSTREAM_SIGNING_PUBLIC_KEYS` for app/infra containers.
   - Operator gateway (`plane=operator`): `OPERATOR_UPSTREAM_SIGNING_KEY` and optional `OPERATOR_UPSTREAM_SIGNING_KEY_ID` (keep strictly distinct from `UPSTREAM_SIGNING_KEY`). Automatically derives `OPERATOR_SIGNING_PUBLIC_KEYS` for core services (`identity`, `audit`, `operator-audit`) as well as `PLAT5_OPERATOR_SIGNING_PUBLIC_KEY` and `OPERATOR_SIGNING_PUBLIC_KEYS` for app/infra containers.
-  - Optional verification overrides: `UPSTREAM_SIGNING_PUBLIC_KEYS` / `OPERATOR_SIGNING_PUBLIC_KEYS` (multi-key rotation), `UPSTREAM_SIGNING_AUTHORITIES`, `REQUIRE_UPSTREAM_SIGNATURE`. Note that `REQUIRE_UPSTREAM_SIGNATURE=true` in `.env.local` applies to both planes (`identity`, `audit`, and `operator-audit`), so when `modules.operator: true` you must also set `OPERATOR_UPSTREAM_SIGNING_KEY` and include `operator-audit:5005` in `UPSTREAM_SIGNING_AUTHORITIES` (if overridden).
+  - Optional verification overrides: `UPSTREAM_SIGNING_PUBLIC_KEYS` / `OPERATOR_SIGNING_PUBLIC_KEYS` (multi-key rotation), `UPSTREAM_SIGNING_AUTHORITIES`, `REQUIRE_UPSTREAM_SIGNATURE`. Setting `REQUIRE_UPSTREAM_SIGNATURE=true` in `.env.local` applies to both planes (`identity`, `audit`, and `operator-audit`), so when `modules.operator: true` you must also set `OPERATOR_UPSTREAM_SIGNING_KEY` and include `operator-audit:5005` in `UPSTREAM_SIGNING_AUTHORITIES` (if overridden).
 - **Gateway & identity:** `SECRET_BRAND` (default `plat5`), `AUDIT_MODE` (`sync` | `async` | `off`), `OPERATOR_AUDIT_MODE` (`sync` | `off`), `RATE_LIMIT_ENABLED`, `CORS_ALLOWED_ORIGINS`, `CORS_ALLOWED_HEADERS`, `LOG_LEVEL`.
 - **Console OAuth client IDs:** `PLAT5_AUTH_CLIENT_ID`, `PLAT5_OPERATOR_CLIENT_ID`.
 
@@ -118,7 +118,7 @@ otel:
 
 ## App and infra environment variables
 
-`plat5 start` injects the following variables into `app.compose` (`AppEnv`) and `infra.compose` (`InfraEnv`), while **stripping** private platform secrets (`UPSTREAM_SIGNING_KEY`, `OPERATOR_UPSTREAM_SIGNING_KEY`, `ADMIN_TOKEN`, `PLAT5_TOKEN`, `AUTH_KEY_ENCRYPTION_KEY`, `GRAFANA_CLOUD_OTLP_AUTH`) from both environments and additionally stripping `AUTHORIZER_TOKEN` and `OPERATOR_AUTHORIZER_TOKEN` from `app.compose` (`AppEnv`, while leaving them available to `infra.compose` PDPs) so application containers receive only public verification material:
+`plat5 start` injects the following variables into `app.compose` (`AppEnv`) and `infra.compose` (`InfraEnv`), stripping private platform secrets (`UPSTREAM_SIGNING_KEY`, `OPERATOR_UPSTREAM_SIGNING_KEY`, `ADMIN_TOKEN`, `PLAT5_TOKEN`, `AUTH_KEY_ENCRYPTION_KEY`, `GRAFANA_CLOUD_OTLP_AUTH`) from both. It also strips `AUTHORIZER_TOKEN` and `OPERATOR_AUTHORIZER_TOKEN` from `app.compose` (`AppEnv`) while keeping them available to `infra.compose` PDPs, so application containers receive only public verification material:
 
 | Env | Value |
 |-----|-------|

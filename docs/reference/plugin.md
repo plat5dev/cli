@@ -2,7 +2,7 @@
 
 Every integration (`idp`, `authorizer`, `observability`, `ci`, `deploy`) and starter template (`service`, `customer-console`, `operator-console`) is a directory with a `plat5.plugin.yml` manifest at its root. Standalone runnable examples (`type: example` in `registry.yml`) are plain Plat5 project directories and do not need a `plat5.plugin.yml`.
 
-Unknown keys are errors (strict YAML decoding).
+Unknown keys fail strict YAML decoding.
 
 ## Full shape
 
@@ -138,7 +138,7 @@ List of `{ id: "<name>" }` or `{ type: "<type>", authorizer_style: "<style>" }` 
 
 ## `prompts`
 
-Prompts are declarative so the CLI can render them in the wizard, accept them via `--set <plugin>.<key>=<val>`, `--set-env <plugin>.<key>=ENV_VAR`, or `--set-file <plugin>.<key>=/path` (unqualified `key=…` works when one plugin is selected; `<slot>.<key>` and `<service_name>.<key>` also work), and enforce secret hygiene automatically.
+Prompts are declarative: the CLI renders them in the wizard, accepts them via `--set <plugin>.<key>=<val>`, `--set-env <plugin>.<key>=ENV_VAR`, or `--set-file <plugin>.<key>=/path` (unqualified `key=…` works when one plugin is selected; `<slot>.<key>` and `<service_name>.<key>` also work), and enforces secret hygiene automatically.
 
 | Field | Required | Rule |
 |-------|----------|------|
@@ -162,7 +162,7 @@ Optional read-only HTTP preflight check executed after prompts are answered.
 
 - **When skipped:** Always skipped under `--dry-run`, `--no-verify`, or `-y` (unless `--verify` is passed explicitly alongside `-y`).
 - **Secret confirmation:** If `http_get`, `http_head`, or `headers` references any `type: secret` prompt, interactive runs display the masked preview URL, secret prompt keys, and header names and require explicit confirmation before sending the HTTP request. Non-interactive `-y --verify` runs skip secret-bearing probes automatically.
-- **On failure:** Interactive runs show the failure and let the user re-edit prompts (preserving `--set`/`--set-env`/`--set-file` values and prior answers), continue anyway, or cancel.
+- **On failure:** Interactive runs show the error and let you re-edit prompts (preserving `--set`/`--set-env`/`--set-file` values and prior answers), continue anyway, or cancel.
 
 | Field | Required | Rule |
 |-------|----------|------|
@@ -204,7 +204,7 @@ Using `[[ ]]` instead of `{{ }}` avoids delimiter collisions with GitHub Actions
 
 ## `fragments`
 
-Fragments describe structured edits applied to project root files instead of copying raw root files.
+Fragments apply structured edits to project root files instead of copying raw files.
 
 | Key | Target file | Merge semantics |
 |-----|-------------|-----------------|
@@ -219,10 +219,10 @@ Fragments describe structured edits applied to project root files instead of cop
 
 ### Service namespacing rules (`type: service`)
 
-Because multiple `type: service` plugins (and multiple instances via `--as <name>`) run inside the same `<project_id>` Compose project:
+Because multiple `type: service` plugins (and multiple instances via `--as <name>`) share the `<project_id>` Compose project:
 
 1. Compose service names and named volumes **must** be namespaced with `[[.ServiceName]]` (e.g. `[[.ServiceName]]:` and `[[.ServiceName]]_data:`).
-2. Avoid fixed host `ports:` bindings by default (all traffic enters through the gateway on `:5400`, and internal Docker DNS gives `http://[[.ServiceName]]:3000` zero conflict). If exposing a debug host port, guard it behind an env var or omit it.
+2. Avoid fixed host `ports:` bindings by default—all traffic enters through the gateway on `:5400`, and internal Docker DNS gives `http://[[.ServiceName]]:3000` zero port conflicts. Guard any debug host port behind an env var or omit it.
 
 ### Slot mapping for `idp` and `authorizer`
 

@@ -1,6 +1,6 @@
 # Plat5 CLI docs
 
-`docs/` is law for the CLI's composable project scaffolding, registries, and local stack contract. Concepts hold the rules, reference holds exact shapes. Command reference: [`../README.md`](../README.md).
+`docs/` is authoritative for the CLI's composable project scaffolding, registries, and local stack contract: concepts define the rules, reference defines exact shapes. Command reference: [`../README.md`](../README.md).
 
 ## Concepts
 

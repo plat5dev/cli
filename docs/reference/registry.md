@@ -1,6 +1,6 @@
 # Registries (`registry.yml`)
 
-A registry is an index of plugins. The first-party registry (`plat5dev/registry`) and any third-party or private company registry use the exact same format, resolution rules, and CLI commands.
+A registry is an index of plugins. The official registry (`plat5dev/registry`) and any third-party or private company registry use the same format, resolution rules, and CLI commands.
 
 ## Registry index format (`registry.yml`)
 
@@ -90,7 +90,7 @@ entries:
 
 ## Version matching
 
-When resolving an entry without an explicit `@version`, the CLI walks `versions` in semver descending order and selects the **first version whose `cli:` constraint matches the running CLI** (dev builds match all `cli:` floors, matching [cliversion.go](../../internal/config/cliversion.go)).
+When resolving an entry without an explicit `@version`, the CLI walks `versions` in descending semver order and picks the **first version whose `cli:` constraint matches the running CLI** (dev builds match all `cli:` floors; see [cliversion.go](../../internal/config/cliversion.go)).
 
 - If an entry exists in the registry but *no* version matches the running CLI, the wizard shows it as unavailable with `(requires plat5 >=X.Y.Z)` and explicit flag selection returns an upgrade hint rather than failing on an unknown manifest key.
 - Pinning an exact version (`--idp auth0@1.0.0`) bypasses auto-selection and checks its `cli:` constraint directly.
@@ -122,7 +122,7 @@ plat5 registry add acme git@gitlab.com:acme/plat5-registry.git
 plat5 add git@github.com:acme/internal-slices.git//services/billing@v1.2.0
 ```
 
-Plat5 delegates these directly to your local `git` binary with `GIT_TERMINAL_PROMPT=0`, automatically using your SSH agent, `~/.ssh/config`, hardware keys, or configured Git credential helpers across GitHub, GitLab, Bitbucket, Gitea, and self-hosted Git servers. Git registries are cached as shallow clones under `$XDG_CACHE_HOME/plat5/registries/<name>/repo` and refreshed on `plat5 registry update`.
+Plat5 invokes your local `git` binary with `GIT_TERMINAL_PROMPT=0`, inheriting your SSH agent, `~/.ssh/config`, hardware keys, or configured Git credential helpers across GitHub, GitLab, Bitbucket, Gitea, and self-hosted Git servers. Git registries are cached as shallow clones under `$XDG_CACHE_HOME/plat5/registries/<name>/repo` and refreshed on `plat5 registry update`.
 
 ## Local registry configuration & caching
 
@@ -142,7 +142,7 @@ registries:
 - **Default registry:** When `registries.yml` does not exist or omits `official`, `plat5dev/registry` is implicitly active as the default.
 - **Caching:** Fetched `registry.yml` indexes are cached under `$XDG_CACHE_HOME/plat5/registries/<name>/` and downloaded `.tar.gz` plugin archives are cached under `$XDG_CACHE_HOME/plat5/archives/`, both with a 15-minute TTL, HTTP `ETag` / `If-None-Match` revalidation, and offline fallback. Running `plat5 registry update` refreshes cached indexes and clears cached archives.
 - **Offline fallback:** If the network is unreachable, the CLI falls back to the cached index under `$XDG_CACHE_HOME/plat5/registries/<name>/` (or use `--sources` / a local directory registry).
-- **Local contributor workflow:** Passing `--sources <dir>` (e.g. `plat5 init my-app --sources ..`) automatically resolves `../registry` as the default registry and `../templates` for any official template plugins present in `<dir>`, using the exact same code path as a local third-party registry.
+- **Local contributor workflow:** Passing `--sources <dir>` (e.g. `plat5 init my-app --sources ..`) resolves `../registry` as the default registry and `../templates` for any official template plugins present in `<dir>`, using the same code path as a local third-party registry.
 
 ## CLI commands
 
