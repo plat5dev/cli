@@ -46,14 +46,15 @@ exclude:
 
 fragments:
   plat5:
-    custom_roles:
-      permissions:
-        "[[.Perm \"billing\" \"read\"]]":
-          description: View billing plan and invoices
-          bindable_at: [organization]
-        "[[.Perm \"billing\" \"write\"]]":
-          description: Manage subscriptions and payment methods
-          bindable_at: [organization]
+    tenancy:
+      custom_roles:
+        permissions:
+          "[[.Perm \"billing\" \"read\"]]":
+            description: View billing plan and invoices
+            bindable_at: [organization]
+          "[[.Perm \"billing\" \"write\"]]":
+            description: Manage subscriptions and payment methods
+            bindable_at: [organization]
   operator:
     services:
       "[[.ServiceName]]":

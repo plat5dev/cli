@@ -57,7 +57,8 @@ func applyForStart(ctx context.Context, client *controlplane.Client, cfg *plat5p
 // rootKinds is the config's root kinds, by name, with each one's collection at
 // the gateway: the first piece of its path (/orgs/{organization} is orgs).
 func rootKinds(flat map[string]any) []devseed.RootKind {
-	kinds, _ := flat["kinds"].(map[string]any)
+	tenancy, _ := flat["tenancy"].(map[string]any)
+	kinds, _ := tenancy["kinds"].(map[string]any)
 	var out []devseed.RootKind
 	for name, raw := range kinds {
 		k, _ := raw.(map[string]any)

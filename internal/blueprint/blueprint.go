@@ -42,6 +42,7 @@ type Spec struct {
 	NoObservability bool
 	NoOperator      bool
 	NoOperatorAuth  bool
+	NoTenancy       bool
 	Versions        map[string]string
 	Sources         map[string]string
 	SelectedRefs    map[string][]string
@@ -225,7 +226,11 @@ func Build(spec Spec, plugins []*plugin.Plugin, existing *ExistingProject) (*Pla
 			serviceFiles[k] = append([]byte(nil), v...)
 		}
 	} else {
-		renderedDefault, err := renderString("plat5.yml", DefaultPlat5YML, &TemplateContext{
+		baseTmpl := DefaultPlat5YML
+		if spec.NoTenancy {
+			baseTmpl = DefaultUserFirstPlat5YML
+		}
+		renderedDefault, err := renderString("plat5.yml", baseTmpl, &TemplateContext{
 			ProjectID:           spec.ProjectID,
 			SecretBrand:         spec.SecretBrand,
 			PermissionSeparator: permSep,
@@ -1007,6 +1012,9 @@ func formatReproduceCmd(spec Spec) string {
 				parts = append(parts, sf.flag, ref)
 			}
 		}
+	}
+	if spec.NoTenancy {
+		parts = append(parts, "--tenancy", "none")
 	}
 	if spec.NoAuth && !hasSlot(plugin.SlotIdP) {
 		parts = append(parts, "--idp", "none")

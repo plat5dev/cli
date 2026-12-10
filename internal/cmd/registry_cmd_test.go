@@ -111,11 +111,12 @@ fragments:
   plat5:
     authorizer: null
     permission_separator: null
-    '[[if and (not .ManagesRoles) (le (len .KindNames) 3)]]roles[[end]]':
-      admin:
-        permissions: ["*"]
-        bindable_at: '[[list .KindNames]]'
-    '[[if and (not .ManagesRoles) (le (len .KindNames) 3)]]creator_role[[end]]': admin
+    '[[if and (not .ManagesRoles) (le (len .KindNames) 3)]]tenancy[[end]]':
+      roles:
+        admin:
+          permissions: ["*"]
+          bindable_at: '[[list .KindNames]]'
+      creator_role: admin
   operator:
     authorizer:
       mode: disabled
@@ -136,9 +137,10 @@ description: Authorizer leaking legacy url into operator.yml
 cli: ">=0.21.0"
 fragments:
   plat5:
-    roles: null
-    creator_role: null
-    custom_roles: null
+    tenancy:
+      roles: null
+      creator_role: null
+      custom_roles: null
     authorizer:
       mode: authzen
   operator:

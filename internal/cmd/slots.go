@@ -44,6 +44,17 @@ func parseOperatorMode(raw string) (disabled bool, err error) {
 	}
 }
 
+func parseTenancyMode(raw string) (disabled bool, err error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "enabled", "on", "true":
+		return false, nil
+	case "none", "off", "false":
+		return true, nil
+	default:
+		return false, fmt.Errorf("--tenancy %q: want enabled or none", raw)
+	}
+}
+
 func isNoneOrDisabled(s string) bool {
 	v := strings.ToLower(strings.TrimSpace(s))
 	return v == "" || v == "none" || v == "disabled"

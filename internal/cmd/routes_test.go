@@ -40,9 +40,10 @@ func TestPrintRoutes(t *testing.T) {
 func routesConfig(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	plat5 := `kinds: { organization: { path: "/orgs/{organization}", list_permission: organization:read } }
-roles: { admin: { permissions: ["*"], bindable_at: [organization] } }
-creator_role: admin
+	plat5 := `tenancy:
+  kinds: { organization: { path: "/orgs/{organization}", list_permission: organization:read } }
+  roles: { admin: { permissions: ["*"], bindable_at: [organization] } }
+  creator_role: admin
 rate_limits: { standard: { requests: 60, window: 60s } }
 defaults: { rate_limit: [standard] }
 identity: true

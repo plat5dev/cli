@@ -20,6 +20,7 @@ import (
 
 type initOptions struct {
 	example            string
+	tenancy            string
 	services           []string
 	idp                string
 	authorizer         string
@@ -60,6 +61,7 @@ wizard, or pass flags directly to script any stack:
   plat5 init my-app -y
   plat5 init my-app --service go-fiber-service --customer-console solid-customer-console -y
   plat5 init my-app --idp okta --authorizer cerbos --service go-fiber-service:orders -y
+  plat5 init my-app --tenancy none --authorizer topaz --service go-fiber-service:api -y
   plat5 init my-app --idp none --operator none --observability none -y
   plat5 init my-tasks-app --example tasks-saas -y
 
@@ -69,6 +71,7 @@ For CI secrets, prefer --set-env key=ENV_VAR or --set-file key=/path over --set.
 
 Every optional layer accepts "none" to turn it off explicitly:
 
+  --tenancy none             omit multi-tenant trees (user-first mode; no tenancy: block)
   --idp none                 disable local Plat5 Auth (configure idp_config: in plat5.local.yml or AUTH_* in .env.local)
   --operator none            disable the entire operator plane (no operator.yml or console)
   --operator-idp none        keep the operator plane on, without local operator-auth
@@ -90,7 +93,8 @@ templates from sibling checkouts in that directory.`,
 	}
 
 	f := cmd.Flags()
-	f.StringVar(&opts.example, "example", "", "Copy a standalone runnable example (e.g. tasks-saas, topaz-documents, enterprise-sso)")
+	f.StringVar(&opts.example, "example", "", "Copy a standalone runnable example (e.g. tasks-saas, topaz-documents, user-first-topaz, enterprise-sso)")
+	f.StringVar(&opts.tenancy, "tenancy", "", "Multi-tenant hierarchy (enabled or none; none creates a user-first plat5.yml without tenancy:)")
 	f.StringArrayVar(&opts.services, "service", nil, "Add a service template (repeatable; optional :name alias, e.g. go-fiber-service:orders)")
 	f.StringVar(&opts.idp, "idp", "", "Customer IdP integration (plat5-auth, auth0, okta, keycloak, custom-oidc, or none)")
 	f.StringVar(&opts.authorizer, "authorizer", "", "Customer authorizer integration (plat5-rbac, cerbos, topaz, custom-authzen)")
@@ -118,7 +122,7 @@ templates from sibling checkouts in that directory.`,
 
 func hasSelectionFlags(cmd *cobra.Command) bool {
 	for _, name := range []string{
-		"example", "service", "idp", "authorizer", "operator",
+		"example", "tenancy", "service", "idp", "authorizer", "operator",
 		"operator-idp", "operator-authorizer", "customer-console", "operator-console",
 		"observability", "ci", "deploy", "set", "set-env", "set-file", "dry-run",
 	} {
@@ -131,7 +135,7 @@ func hasSelectionFlags(cmd *cobra.Command) bool {
 
 func hasLayerFlags(cmd *cobra.Command) bool {
 	for _, name := range []string{
-		"service", "idp", "authorizer", "operator",
+		"tenancy", "service", "idp", "authorizer", "operator",
 		"operator-idp", "operator-authorizer", "customer-console", "operator-console",
 		"observability", "ci", "deploy", "set", "set-env", "set-file",
 	} {
@@ -187,7 +191,7 @@ func runInit(cmd *cobra.Command, args []string, opts *initOptions) error {
 		if wres.Example != "" {
 			return executeExampleInit(res, opts, absSources, wres.Dir, wres.Example)
 		}
-		return executeBlueprintInit(cmd.Context(), res, opts, absSources, wres.Dir, wres.Slots, wres.NoOperator)
+		return executeBlueprintInit(cmd.Context(), res, opts, absSources, wres.Dir, wres.Slots, wres.NoOperator, false)
 	}
 
 	dir := "."
@@ -202,6 +206,10 @@ func runInit(cmd *cobra.Command, args []string, opts *initOptions) error {
 		return executeExampleInit(res, opts, absSources, dir, opts.example)
 	}
 
+	noTenancy, err := parseTenancyMode(opts.tenancy)
+	if err != nil {
+		return err
+	}
 	noOperator, err := parseOperatorMode(opts.operator)
 	if err != nil {
 		return err
@@ -250,7 +258,7 @@ func runInit(cmd *cobra.Command, args []string, opts *initOptions) error {
 		slots[plugin.SlotDeploy] = append([]string(nil), opts.deploy...)
 	}
 
-	return executeBlueprintInit(cmd.Context(), res, opts, absSources, dir, slots, noOperator)
+	return executeBlueprintInit(cmd.Context(), res, opts, absSources, dir, slots, noOperator, noTenancy)
 }
 
 func executeExampleInit(res *registry.Resolver, opts *initOptions, absSources, dir, exampleRef string) error {
@@ -348,7 +356,7 @@ func executeExampleInit(res *registry.Resolver, opts *initOptions, absSources, d
 	return nil
 }
 
-func executeBlueprintInit(ctx context.Context, res *registry.Resolver, opts *initOptions, absSources, dir string, explicitSlots map[string][]string, noOperator bool) error {
+func executeBlueprintInit(ctx context.Context, res *registry.Resolver, opts *initOptions, absSources, dir string, explicitSlots map[string][]string, noOperator, noTenancy bool) error {
 	absDir, err := filepath.Abs(prompt.ExpandPath(dir))
 	if err != nil {
 		return err
@@ -445,6 +453,7 @@ func executeBlueprintInit(ctx context.Context, res *registry.Resolver, opts *ini
 		NoObservability: noObservability,
 		NoOperator:      noOperator,
 		NoOperatorAuth:  noOperatorAuth,
+		NoTenancy:       noTenancy,
 		Versions:        versions,
 		Sources:         sources,
 		SelectedRefs:    selectedRefs,

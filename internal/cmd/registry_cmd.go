@@ -401,24 +401,25 @@ func validateFourKindRBACSwitchBack(spec blueprint.Spec, target string) error {
 	fillDummyPrompts(p)
 
 	existing := &blueprint.ExistingProject{
-		Plat5YML: []byte(`deletion_grace: 30d
-permission_separator: "_"
-kinds:
-  organization:
-    path: /orgs/{organization}
-    list_permission: organization_read
-  division:
-    parent: organization
-    path: /divisions/{division}
-    list_permission: division_read
-  project:
-    parent: division
-    path: /projects/{project}
-    list_permission: project_read
-  environment:
-    parent: project
-    path: /envs/{environment}
-    list_permission: environment_read
+		Plat5YML: []byte(`permission_separator: "_"
+tenancy:
+  deletion_grace: 30d
+  kinds:
+    organization:
+      path: /orgs/{organization}
+      list_permission: organization_read
+    division:
+      parent: organization
+      path: /divisions/{division}
+      list_permission: division_read
+    project:
+      parent: division
+      path: /projects/{project}
+      list_permission: project_read
+    environment:
+      parent: project
+      path: /envs/{environment}
+      list_permission: environment_read
 authorizer:
   mode: authzen
 identity: true
@@ -447,11 +448,13 @@ audit: true
 	var doc struct {
 		Authorizer          map[string]any `yaml:"authorizer"`
 		PermissionSeparator string         `yaml:"permission_separator"`
-		CreatorRole         string         `yaml:"creator_role"`
-		Roles               map[string]struct {
-			Permissions []string `yaml:"permissions"`
-			BindableAt  []string `yaml:"bindable_at"`
-		} `yaml:"roles"`
+		Tenancy             struct {
+			CreatorRole string `yaml:"creator_role"`
+			Roles       map[string]struct {
+				Permissions []string `yaml:"permissions"`
+				BindableAt  []string `yaml:"bindable_at"`
+			} `yaml:"roles"`
+		} `yaml:"tenancy"`
 	}
 	if err := yaml.Unmarshal(plat5Data, &doc); err != nil {
 		return fmt.Errorf("parse assembled plat5.yml: %w", err)
@@ -462,12 +465,12 @@ audit: true
 	if doc.PermissionSeparator != "" {
 		return fmt.Errorf("permission_separator was not cleared (got %q)", doc.PermissionSeparator)
 	}
-	if doc.CreatorRole != "admin" {
-		return fmt.Errorf("creator_role = %q, want \"admin\"", doc.CreatorRole)
+	if doc.Tenancy.CreatorRole != "admin" {
+		return fmt.Errorf("tenancy.creator_role = %q, want \"admin\"", doc.Tenancy.CreatorRole)
 	}
-	admin, ok := doc.Roles["admin"]
+	admin, ok := doc.Tenancy.Roles["admin"]
 	if !ok {
-		return fmt.Errorf("roles.admin missing after switch-back")
+		return fmt.Errorf("tenancy.roles.admin missing after switch-back")
 	}
 	wantKinds := []string{"organization", "division", "project", "environment"}
 	if !reflect.DeepEqual(admin.BindableAt, wantKinds) {

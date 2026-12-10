@@ -53,15 +53,16 @@ func (f *fakeControlPlane) server(t *testing.T) *controlplane.Client {
 func initDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	plat5 := `kinds:
-  organization:
-    path: /orgs/{organization}
-    list_permission: organization:read
-roles:
-  admin:
-    permissions: ["*"]
-    bindable_at: [organization]
-creator_role: admin
+	plat5 := `tenancy:
+  kinds:
+    organization:
+      path: /orgs/{organization}
+      list_permission: organization:read
+  roles:
+    admin:
+      permissions: ["*"]
+      bindable_at: [organization]
+  creator_role: admin
 identity: true
 audit: true
 `
@@ -126,7 +127,7 @@ func TestApplyForStart(t *testing.T) {
 			if tc.applied {
 				body := f.applies[0]
 				expect, _ := body["expect"].(map[string]any)
-				if expect["revision"] != float64(tc.plan["revision"].(int)) || len(body) != len(cfg.Flat)+1 || body["kinds"] == nil {
+				if expect["revision"] != float64(tc.plan["revision"].(int)) || len(body) != len(cfg.Flat)+1 || body["tenancy"] == nil {
 					t.Fatalf("apply body: %v", body)
 				}
 			}
@@ -212,14 +213,17 @@ func TestCollectURLHosts(t *testing.T) {
 }
 
 func TestRootKinds(t *testing.T) {
-	flat := map[string]any{"kinds": map[string]any{
+	flat := map[string]any{"tenancy": map[string]any{"kinds": map[string]any{
 		"organization": map[string]any{"path": "/orgs/{organization}"},
 		"service_area": map[string]any{"parent": nil, "path": "/areas/{service_area}"},
 		"project":      map[string]any{"parent": "organization", "path": "/projects/{project}"},
-	}}
+	}}}
 	got := rootKinds(flat)
 	if len(got) != 2 || got[0] != (devseed.RootKind{Kind: "organization", Collection: "orgs"}) ||
 		got[1] != (devseed.RootKind{Kind: "service_area", Collection: "areas"}) {
 		t.Fatalf("%+v", got)
+	}
+	if empty := rootKinds(map[string]any{}); len(empty) != 0 {
+		t.Fatalf("empty flat should return no root kinds, got %+v", empty)
 	}
 }

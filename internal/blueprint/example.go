@@ -16,46 +16,61 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// DefaultPlat5YML is the single canonical starting plat5.yml for `plat5 init`.
-// Built-in identity and audit routes are expanded declaratively by control-plane
-// from `identity: true` and `audit: true`.
+// DefaultPlat5YML is the canonical starting plat5.yml for `plat5 init` (with
+// multi-tenant tenancy enabled). Built-in identity and audit routes are expanded
+// declaratively by control-plane from `identity: true` and `audit: true`.
 const DefaultPlat5YML = `# Plat5 deployment config (https://plat5.com/docs/reference/config/plat5-yml).
-deletion_grace: 30d
 [[if ne .PermissionSeparator ":"]]permission_separator: "[[.PermissionSeparator]]"
-[[end]]reserved_slugs: [new, settings, api, admin]
+[[end]]tenancy:
+  deletion_grace: 30d
+  reserved_slugs: [new, settings, api, admin]
 
-kinds:
-  organization:
-    path: /orgs/{organization}
-    list_permission: "[[.Perm "organization" "read"]]"
-  project:
-    parent: organization
-    path: /projects/{project}
-    list_permission: "[[.Perm "project" "read"]]"
-    bind_creator: false
+  kinds:
+    organization:
+      path: /orgs/{organization}
+      list_permission: "[[.Perm "organization" "read"]]"
+    project:
+      parent: organization
+      path: /projects/{project}
+      list_permission: "[[.Perm "project" "read"]]"
+      bind_creator: false
 
-roles:
-  admin:
-    permissions: ["*"]
-    bindable_at: [organization, project]
-  member:
-    permissions: ["[[.Perm "organization" "read"]]"]
-    bindable_at: [organization]
-  developer:
-    includes: [member]
-    permissions:
-      - "[[.Perm "project" "read"]]"
-      - "[[.Perm "project" "write"]]"
-      - "[[.Perm "project" "bindings" "read"]]"
-    bindable_at: [organization, project]
-  viewer:
-    includes: [member]
-    permissions: ["[[.Perm "project" "read"]]"]
-    bindable_at: [organization, project]
+  roles:
+    admin:
+      permissions: ["*"]
+      bindable_at: [organization, project]
+    member:
+      permissions: ["[[.Perm "organization" "read"]]"]
+      bindable_at: [organization]
+    developer:
+      includes: [member]
+      permissions:
+        - "[[.Perm "project" "read"]]"
+        - "[[.Perm "project" "write"]]"
+        - "[[.Perm "project" "bindings" "read"]]"
+      bindable_at: [organization, project]
+    viewer:
+      includes: [member]
+      permissions: ["[[.Perm "project" "read"]]"]
+      bindable_at: [organization, project]
 
-creator_role: admin
+  creator_role: admin
 
 rate_limits:
+  standard: { requests: 100, window: 1s }
+defaults:
+  rate_limit: [standard]
+
+identity: true
+audit: true
+`
+
+// DefaultUserFirstPlat5YML is the starting plat5.yml for `plat5 init --tenancy none`.
+// Multi-tenant trees (tenancy:) are omitted; services mount public and user routes,
+// optionally pairing scope: user routes with an external AuthZEN authorizer.
+const DefaultUserFirstPlat5YML = `# Plat5 deployment config — user-first (https://plat5.com/docs/reference/config/plat5-yml).
+[[if ne .PermissionSeparator ":"]]permission_separator: "[[.PermissionSeparator]]"
+[[end]]rate_limits:
   standard: { requests: 100, window: 1s }
 defaults:
   rate_limit: [standard]
@@ -92,22 +107,24 @@ func (k rawKind) collection() string {
 
 func readRawKinds(plat5Bytes []byte) []rawKind {
 	var doc struct {
-		Kinds map[string]struct {
-			Parent string `yaml:"parent"`
-			Path   string `yaml:"path"`
-		} `yaml:"kinds"`
+		Tenancy struct {
+			Kinds map[string]struct {
+				Parent string `yaml:"parent"`
+				Path   string `yaml:"path"`
+			} `yaml:"kinds"`
+		} `yaml:"tenancy"`
 	}
-	if err := yaml.Unmarshal(plat5Bytes, &doc); err != nil || len(doc.Kinds) == 0 {
+	if err := yaml.Unmarshal(plat5Bytes, &doc); err != nil || len(doc.Tenancy.Kinds) == 0 {
 		return nil
 	}
-	names := make([]string, 0, len(doc.Kinds))
-	for n := range doc.Kinds {
+	names := make([]string, 0, len(doc.Tenancy.Kinds))
+	for n := range doc.Tenancy.Kinds {
 		names = append(names, n)
 	}
 	sort.Strings(names)
 	out := make([]rawKind, 0, len(names))
 	for _, n := range names {
-		k := doc.Kinds[n]
+		k := doc.Tenancy.Kinds[n]
 		out = append(out, rawKind{Name: n, Parent: k.Parent, Path: k.Path})
 	}
 	return out
@@ -215,9 +232,11 @@ func hasExternalAuthorizer(plat5Bytes []byte) bool {
 
 func hasRoles(plat5Bytes []byte) bool {
 	var top struct {
-		Roles map[string]any `yaml:"roles"`
+		Tenancy struct {
+			Roles map[string]any `yaml:"roles"`
+		} `yaml:"tenancy"`
 	}
-	return yaml.Unmarshal(plat5Bytes, &top) == nil && len(top.Roles) > 0
+	return yaml.Unmarshal(plat5Bytes, &top) == nil && len(top.Tenancy.Roles) > 0
 }
 
 func permissionSeparatorFromPlat5(plat5Bytes []byte) string {
@@ -232,7 +251,7 @@ func permissionSeparatorFromPlat5(plat5Bytes []byte) string {
 
 func authzFlagsFromPlat5(plat5Bytes []byte) (hasAuthorizer, managesRoles bool) {
 	hasAuthorizer = hasExternalAuthorizer(plat5Bytes)
-	managesRoles = !hasAuthorizer || hasRoles(plat5Bytes)
+	managesRoles = hasRoles(plat5Bytes)
 	return hasAuthorizer, managesRoles
 }
 

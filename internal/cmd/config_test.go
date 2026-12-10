@@ -294,9 +294,10 @@ func TestExplainNamesTheFile(t *testing.T) {
 	}))
 	defer srv.Close()
 	dir := t.TempDir()
-	plat5 := `kinds: { organization: { path: "/orgs/{organization}", list_permission: organization:read } }
-roles: { admin: { permissions: ["*"], bindable_at: [organization] } }
-creator_role: admin
+	plat5 := `tenancy:
+  kinds: { organization: { path: "/orgs/{organization}", list_permission: organization:read } }
+  roles: { admin: { permissions: ["*"], bindable_at: [organization] } }
+  creator_role: admin
 rate_limits: { standard: { requests: 60, window: 60s } }
 defaults: { rate_limit: [standard] }
 services: [services/e10s.yml]
@@ -328,11 +329,13 @@ services: [services/e10s.yml]
 func TestConfigPullWritesServiceFilesAndFetchesBeforeMkdir(t *testing.T) {
 	clearAuthEnv(t)
 	flat := map[string]any{
-		"kinds":        map[string]any{"organization": map[string]any{"path": "/orgs/{organization}", "list_permission": "organization:read"}},
-		"roles":        map[string]any{"admin": map[string]any{"permissions": []any{"*"}, "bindable_at": []any{"organization"}}},
-		"creator_role": "admin",
-		"rate_limits":  map[string]any{"standard": map[string]any{"requests": 60, "window": "60s"}},
-		"defaults":     map[string]any{"rate_limit": []any{"standard"}},
+		"tenancy": map[string]any{
+			"kinds":        map[string]any{"organization": map[string]any{"path": "/orgs/{organization}", "list_permission": "organization:read"}},
+			"roles":        map[string]any{"admin": map[string]any{"permissions": []any{"*"}, "bindable_at": []any{"organization"}}},
+			"creator_role": "admin",
+		},
+		"rate_limits": map[string]any{"standard": map[string]any{"requests": 60, "window": "60s"}},
+		"defaults":    map[string]any{"rate_limit": []any{"standard"}},
 		"services": map[string]any{
 			"identity": map[string]any{"url": "http://identity:3000", "scopes": map[string]any{"user": map[string]any{"routes": []any{
 				map[string]any{"path": "/user", "upstream": "/users/{user.id}", "methods": []any{"GET"}},
@@ -497,9 +500,10 @@ func TestFileFlagWalkUpAndMutualExclusion(t *testing.T) {
 
 	// End-to-end validate with repeatable -f flags and walk-up from subdir.
 	dir := t.TempDir()
-	plat5 := `kinds: { organization: { path: "/orgs/{organization}", list_permission: organization:read } }
-roles: { admin: { permissions: ["*"], bindable_at: [organization] } }
-creator_role: admin
+	plat5 := `tenancy:
+  kinds: { organization: { path: "/orgs/{organization}", list_permission: organization:read } }
+  roles: { admin: { permissions: ["*"], bindable_at: [organization] } }
+  creator_role: admin
 rate_limits: { standard: { requests: 60, window: 60s } }
 defaults: { rate_limit: [standard] }
 services: [services/e10s.yml]

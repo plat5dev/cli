@@ -542,10 +542,12 @@ func TestDay2AuthorizerSwitchCerbosAndTopaz(t *testing.T) {
 			Description: "Custom external PDP without roles_property: null",
 			Fragments: plugin.Fragments{
 				Plat5: map[string]any{
-					"roles":        nil,
-					"creator_role": nil,
-					"custom_roles": nil,
-					"authorizer":   map[string]any{"mode": "authzen"},
+					"tenancy": map[string]any{
+						"roles":        nil,
+						"creator_role": nil,
+						"custom_roles": nil,
+					},
+					"authorizer": map[string]any{"mode": "authzen"},
 				},
 			},
 		},
@@ -560,22 +562,23 @@ func TestDay2AuthorizerSwitchCerbosAndTopaz(t *testing.T) {
 }
 
 func TestBuildKindInfosTopologicalSort(t *testing.T) {
-	yml := []byte(`kinds:
-  environment:
-    parent: project
-    path: /envs/{environment}
-    list_permission: environment:read
-  project:
-    parent: organization
-    path: /projects/{project}
-    list_permission: project:read
-  team:
-    parent: organization
-    path: /teams/{team}
-    list_permission: team:read
-  organization:
-    path: /orgs/{organization}
-    list_permission: organization:read
+	yml := []byte(`tenancy:
+  kinds:
+    environment:
+      parent: project
+      path: /envs/{environment}
+      list_permission: environment:read
+    project:
+      parent: organization
+      path: /projects/{project}
+      list_permission: project:read
+    team:
+      parent: organization
+      path: /teams/{team}
+      list_permission: team:read
+    organization:
+      path: /orgs/{organization}
+      list_permission: organization:read
 `)
 	infos, names, root := buildKindInfos(yml)
 	want := []string{"organization", "project", "team", "environment"}
@@ -854,15 +857,16 @@ func TestDay2AddOperatorSlotReusesCustomerContainer(t *testing.T) {
 }
 
 func TestBuildExampleCLIFloor(t *testing.T) {
-	plat5YML := `kinds:
-  organization:
-    path: /orgs/{organization}
-    list_permission: organization:read
-roles:
-  admin:
-    permissions: ["*"]
-    bindable_at: [organization]
-creator_role: admin
+	plat5YML := `tenancy:
+  kinds:
+    organization:
+      path: /orgs/{organization}
+      list_permission: organization:read
+  roles:
+    admin:
+      permissions: ["*"]
+      bindable_at: [organization]
+  creator_role: admin
 identity: true
 audit: true
 `
@@ -1048,15 +1052,16 @@ func TestBuildExampleSkipsGitAndDotGitHubCaseInsensitively(t *testing.T) {
 	}
 
 	exDir := t.TempDir()
-	plat5YML := `kinds:
-  organization:
-    path: /orgs/{organization}
-    list_permission: organization:read
-roles:
-  admin:
-    permissions: ["*"]
-    bindable_at: [organization]
-creator_role: admin
+	plat5YML := `tenancy:
+  kinds:
+    organization:
+      path: /orgs/{organization}
+      list_permission: organization:read
+  roles:
+    admin:
+      permissions: ["*"]
+      bindable_at: [organization]
+  creator_role: admin
 identity: true
 audit: true
 `
@@ -1435,15 +1440,15 @@ func TestDay2SwitchBackToPlat5RBACAnyKindCount(t *testing.T) {
 	for _, kinds := range hierarchies {
 		var wantKinds []string
 		var b strings.Builder
-		b.WriteString("deletion_grace: 30d\npermission_separator: \"_\"\nkinds:\n")
+		b.WriteString("permission_separator: \"_\"\ntenancy:\n  deletion_grace: 30d\n  kinds:\n")
 		for _, k := range kinds {
 			wantKinds = append(wantKinds, k.name)
-			b.WriteString("  " + k.name + ":\n")
+			b.WriteString("    " + k.name + ":\n")
 			if k.parent != "" {
-				b.WriteString("    parent: " + k.parent + "\n")
+				b.WriteString("      parent: " + k.parent + "\n")
 			}
-			b.WriteString("    path: " + k.path + "\n")
-			b.WriteString("    list_permission: " + k.name + "_read\n")
+			b.WriteString("      path: " + k.path + "\n")
+			b.WriteString("      list_permission: " + k.name + "_read\n")
 		}
 		b.WriteString("authorizer:\n  mode: authzen\nidentity: true\naudit: true\n")
 
@@ -1463,11 +1468,13 @@ func TestDay2SwitchBackToPlat5RBACAnyKindCount(t *testing.T) {
 			var doc struct {
 				Authorizer          map[string]any `yaml:"authorizer"`
 				PermissionSeparator string         `yaml:"permission_separator"`
-				CreatorRole         string         `yaml:"creator_role"`
-				Roles               map[string]struct {
-					Permissions []string `yaml:"permissions"`
-					BindableAt  []string `yaml:"bindable_at"`
-				} `yaml:"roles"`
+				Tenancy             struct {
+					CreatorRole string `yaml:"creator_role"`
+					Roles       map[string]struct {
+						Permissions []string `yaml:"permissions"`
+						BindableAt  []string `yaml:"bindable_at"`
+					} `yaml:"roles"`
+				} `yaml:"tenancy"`
 			}
 			if err := yaml.Unmarshal(p5Data, &doc); err != nil {
 				t.Fatalf("unmarshal assembled plat5.yml: %v\n%s", err, p5Data)
@@ -1478,19 +1485,73 @@ func TestDay2SwitchBackToPlat5RBACAnyKindCount(t *testing.T) {
 			if doc.PermissionSeparator != "" {
 				t.Fatalf("permission_separator not cleared: %q\n%s", doc.PermissionSeparator, p5Data)
 			}
-			if doc.CreatorRole != "admin" {
-				t.Fatalf("creator_role = %q, want admin\n%s", doc.CreatorRole, p5Data)
+			if doc.Tenancy.CreatorRole != "admin" {
+				t.Fatalf("tenancy.creator_role = %q, want admin\n%s", doc.Tenancy.CreatorRole, p5Data)
 			}
-			admin, ok := doc.Roles["admin"]
+			admin, ok := doc.Tenancy.Roles["admin"]
 			if !ok {
-				t.Fatalf("missing roles.admin:\n%s", p5Data)
+				t.Fatalf("missing tenancy.roles.admin:\n%s", p5Data)
 			}
 			if !reflect.DeepEqual(admin.BindableAt, wantKinds) {
-				t.Fatalf("roles.admin.bindable_at = %v, want %v\n%s", admin.BindableAt, wantKinds, p5Data)
+				t.Fatalf("tenancy.roles.admin.bindable_at = %v, want %v\n%s", admin.BindableAt, wantKinds, p5Data)
 			}
 			if !reflect.DeepEqual(admin.Permissions, []string{"*"}) {
-				t.Fatalf("roles.admin.permissions = %v, want [*]\n%s", admin.Permissions, p5Data)
+				t.Fatalf("tenancy.roles.admin.permissions = %v, want [*]\n%s", admin.Permissions, p5Data)
 			}
 		})
+	}
+}
+
+func TestUserFirstNoTenancyInitAndAuthorizers(t *testing.T) {
+	res := siblingResolver(t)
+	baseSpec := Spec{
+		ProjectID: "user-first-demo",
+		NoTenancy: true,
+		Versions:  map[string]string{"plat5": "v0.25.0", "auth": "v0.7.0", "operator": "v0.13.0"},
+	}
+
+	// 1. Minimal user-first project (no tenancy, no external authorizer).
+	plan, err := Build(baseSpec, nil, nil)
+	if err != nil {
+		t.Fatalf("Build(NoTenancy): %v", err)
+	}
+	p5 := string(findOp(t, plan, "plat5.yml").Data)
+	if strings.Contains(p5, "tenancy:") || strings.Contains(p5, "kinds:") {
+		t.Fatalf("user-first plat5.yml should omit tenancy:\n%s", p5)
+	}
+	if !strings.Contains(plan.ReproduceCmd, "--tenancy none") {
+		t.Fatalf("ReproduceCmd = %q, want --tenancy none", plan.ReproduceCmd)
+	}
+
+	// 2. User-first + Topaz + bare Go service adapts cleanly to scope: user.
+	planTopaz, err := Build(baseSpec, []*plugin.Plugin{
+		mustLoad(t, res, "topaz", plugin.SlotAuthorizer, "", nil),
+		mustLoad(t, res, "go-fiber-service", plugin.SlotService, "api", nil),
+	}, nil)
+	if err != nil {
+		t.Fatalf("Build(NoTenancy + topaz + go-fiber-service): %v", err)
+	}
+	p5Topaz := string(findOp(t, planTopaz, "plat5.yml").Data)
+	if strings.Contains(p5Topaz, "tenancy:") {
+		t.Fatalf("user-first + topaz should not emit tenancy:\n%s", p5Topaz)
+	}
+	if !strings.Contains(p5Topaz, "mode: authzen") {
+		t.Fatalf("user-first + topaz missing authorizer:\n%s", p5Topaz)
+	}
+	svcYML := string(findOp(t, planTopaz, "services/api.yml").Data)
+	if !strings.Contains(svcYML, "user:") || !strings.Contains(svcYML, "credential_permissions:") {
+		t.Fatalf("user-first service.yml should use scope: user + credential_permissions:\n%s", svcYML)
+	}
+
+	// 3. User-first + Cerbos omits roles_property / require_roles cleanly.
+	planCerbos, err := Build(baseSpec, []*plugin.Plugin{
+		mustLoad(t, res, "cerbos", plugin.SlotAuthorizer, "", nil),
+	}, nil)
+	if err != nil {
+		t.Fatalf("Build(NoTenancy + cerbos): %v", err)
+	}
+	p5Cerbos := string(findOp(t, planCerbos, "plat5.yml").Data)
+	if strings.Contains(p5Cerbos, "tenancy:") || strings.Contains(p5Cerbos, "roles_property") || strings.Contains(p5Cerbos, "require_roles") {
+		t.Fatalf("user-first + cerbos emitted tenancy/role fields:\n%s", p5Cerbos)
 	}
 }

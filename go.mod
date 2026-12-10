@@ -1,13 +1,13 @@
 module github.com/plat5dev/cli
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/charmbracelet/bubbles v0.21.1-0.20250623103423-23b8fd6302d7
 	github.com/charmbracelet/bubbletea v1.3.6
 	github.com/charmbracelet/huh v1.0.0
 	github.com/charmbracelet/lipgloss v1.1.0
-	github.com/plat5dev/plat5 v0.24.0
+	github.com/plat5dev/plat5 v0.25.0
 	github.com/spf13/cobra v1.9.1
 	golang.org/x/term v0.48.0
 	gopkg.in/yaml.v3 v3.0.1

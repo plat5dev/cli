@@ -105,7 +105,7 @@ func checkPluginCompatibility(plugins []*plugin.Plugin, hasOperator bool, existi
 func seedDefaultAuthorizerRoles(plat5Bytes []byte) ([]byte, error) {
 	infos, allKinds, _ := buildKindInfos(plat5Bytes)
 	if len(allKinds) == 0 {
-		return nil, fmt.Errorf("plat5.yml has no kinds to bind roles at")
+		return plat5Bytes, nil
 	}
 	var rootKinds []string
 	for _, inf := range infos {
@@ -125,13 +125,15 @@ func seedDefaultAuthorizerRoles(plat5Bytes []byte) ([]byte, error) {
 		rootAny[i] = k
 	}
 	patch := map[string]any{
-		"roles": map[string]any{
-			"admin":     map[string]any{"bindable_at": allAny},
-			"member":    map[string]any{"bindable_at": rootAny},
-			"developer": map[string]any{"includes": []any{"member"}, "bindable_at": allAny},
-			"viewer":    map[string]any{"includes": []any{"member"}, "bindable_at": allAny},
+		"tenancy": map[string]any{
+			"roles": map[string]any{
+				"admin":     map[string]any{"bindable_at": allAny},
+				"member":    map[string]any{"bindable_at": rootAny},
+				"developer": map[string]any{"includes": []any{"member"}, "bindable_at": allAny},
+				"viewer":    map[string]any{"includes": []any{"member"}, "bindable_at": allAny},
+			},
+			"creator_role": "admin",
 		},
-		"creator_role": "admin",
 	}
 	return MergeYAMLNode(plat5Bytes, patch)
 }
@@ -141,36 +143,38 @@ func reconcileExternalAuthorizer(plat5Bytes []byte, addedAuthorizerWantsRolesPro
 		return plat5Bytes, nil, nil
 	}
 	var warnings []string
-	if !hasRoles(plat5Bytes) && addedAuthorizerWantsRolesProp {
+	if !hasRoles(plat5Bytes) && addedAuthorizerWantsRolesProp && len(readRawKinds(plat5Bytes)) > 0 {
 		var err error
 		plat5Bytes, err = seedDefaultAuthorizerRoles(plat5Bytes)
 		if err != nil {
 			return nil, nil, fmt.Errorf("seed default roles for authorizer: %w", err)
 		}
-		warnings = append(warnings, "seeded default roles (admin, member, developer, viewer) and creator_role: admin in plat5.yml for authorizer with roles_property; review roles and policies")
+		warnings = append(warnings, "seeded default roles (admin, member, developer, viewer) and creator_role: admin under tenancy in plat5.yml for authorizer with roles_property; review roles and policies")
 	}
 	if hasRoles(plat5Bytes) {
 		var top struct {
-			Roles       map[string]map[string]any `yaml:"roles"`
-			CustomRoles any                       `yaml:"custom_roles"`
+			Tenancy struct {
+				Roles       map[string]map[string]any `yaml:"roles"`
+				CustomRoles any                       `yaml:"custom_roles"`
+			} `yaml:"tenancy"`
 		}
 		if yaml.Unmarshal(plat5Bytes, &top) == nil {
-			patch := map[string]any{}
+			tenancyPatch := map[string]any{}
 			rolePatch := map[string]any{}
-			for rName, rm := range top.Roles {
+			for rName, rm := range top.Tenancy.Roles {
 				if _, has := rm["permissions"]; has {
 					rolePatch[rName] = map[string]any{"permissions": nil}
 				}
 			}
 			if len(rolePatch) > 0 {
-				patch["roles"] = rolePatch
+				tenancyPatch["roles"] = rolePatch
 			}
-			if top.CustomRoles != nil {
-				patch["custom_roles"] = nil
+			if top.Tenancy.CustomRoles != nil {
+				tenancyPatch["custom_roles"] = nil
 			}
-			if len(patch) > 0 {
+			if len(tenancyPatch) > 0 {
 				var err error
-				plat5Bytes, err = MergeYAMLNode(plat5Bytes, patch)
+				plat5Bytes, err = MergeYAMLNode(plat5Bytes, map[string]any{"tenancy": tenancyPatch})
 				if err != nil {
 					return nil, nil, fmt.Errorf("strip authorizer-incompatible RBAC fields: %w", err)
 				}
@@ -180,19 +184,21 @@ func reconcileExternalAuthorizer(plat5Bytes []byte, addedAuthorizerWantsRolesPro
 	}
 
 	var top struct {
-		Kinds      map[string]map[string]any `yaml:"kinds"`
-		Authorizer map[string]any            `yaml:"authorizer"`
+		Tenancy struct {
+			Kinds map[string]map[string]any `yaml:"kinds"`
+		} `yaml:"tenancy"`
+		Authorizer map[string]any `yaml:"authorizer"`
 	}
 	if yaml.Unmarshal(plat5Bytes, &top) == nil {
 		patch := map[string]any{}
 		kindPatch := map[string]any{}
-		for kName, km := range top.Kinds {
+		for kName, km := range top.Tenancy.Kinds {
 			if _, has := km["bind_creator"]; has {
 				kindPatch[kName] = map[string]any{"bind_creator": nil}
 			}
 		}
 		if len(kindPatch) > 0 {
-			patch["kinds"] = kindPatch
+			patch["tenancy"] = map[string]any{"kinds": kindPatch}
 		}
 		authzPatch := map[string]any{}
 		if _, has := top.Authorizer["roles_property"]; has {
